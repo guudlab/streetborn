@@ -15,10 +15,10 @@ import { BakkalaKos } from '../ui/drills/BakkalaKos.tsx';
 import { DRILL_ICON, Star, StarTrack, type DrillGameHandle } from '../ui/drills/common.tsx';
 import { BadgeCard, ResultBackdrop, RewardCard, Sparkles } from '../ui/drills/reward.tsx';
 import { DuvarPasi } from '../ui/drills/DuvarPasi.tsx';
+import { Hedef } from '../ui/drills/Hedef.tsx';
 import { HowTo, HowToSteps } from '../ui/drills/HowTo.tsx';
 import { Merdiven } from '../ui/drills/Merdiven.tsx';
 import { Omuz } from '../ui/drills/Omuz.tsx';
-import { Teneke } from '../ui/drills/Teneke.tsx';
 import { openEnergySheet } from '../ui/energy.tsx';
 import { Icon } from '../ui/Icon.tsx';
 import { buzz, CoachFace, Cta, H1, T } from '../ui/kit.tsx';
@@ -29,9 +29,11 @@ import { bootIcon, Bubble, Ico, Segments } from '../ui/sade.tsx';
 // Talim: one of Burak abi's mini games (antrenman doc, decision 1A). Gelişim
 // starts the drill (the server spends the free drill or the energy and hands out
 // the seed), this screen plays it and shows what it paid. Closing early sends what
-// was played so far.
+// was played so far. Hedef şut and omuz oku are played on the 3D training pitch.
+// "Tekrar" starts the next round after a one-beat countdown; with no free drill and
+// no energy left it starts a serbest antrenman, which pays nothing but keeps the record.
 
-const GAMES = { sut: Teneke, pas: DuvarPasi, hiz: BakkalaKos, fizik: Merdiven, omuz: Omuz } as const;
+const GAMES = { sut: Hedef, pas: DuvarPasi, hiz: BakkalaKos, fizik: Merdiven, omuz: Omuz } as const;
 const GRADE_KEY = { mukemmel: 'train.grade.mukemmel', iyi: 'train.grade.iyi', kacti: 'train.grade.kacti' } as const;
 const COUNT_MS = 700;
 
@@ -78,6 +80,9 @@ export default function Talim() {
     setPhase('result');
   };
 
+  // No WebGL, or the pitch did not load: nothing was played, so nothing is sent.
+  const pitchFailed = (e: unknown) => { console.warn('training pitch failed', e); toast(t('talim.pitchFailed'), 'error'); router.back(); };
+
   const quit = () => {
     if (phase === 'howto' || phase === 'count' || phase === 'play') void finish(game.current?.inputs() ?? []);
     else if (phase === 'result') router.back();
@@ -89,10 +94,10 @@ export default function Talim() {
     return () => sub.remove();
   });
 
-  const again = async () => {
+  const again = async (practice: boolean) => {
     if (!drill) return;
     setBusy(true);
-    const r = await useGame.getState().startDrill(drill.key);
+    const r = await useGame.getState().startDrill(drill.key, practice);
     setBusy(false);
     if (r === 'no_energy') return openEnergySheet();
     if (r !== 'ok') return toast(t('train.failed'), 'error');
@@ -100,7 +105,7 @@ export default function Talim() {
     setDrill(useGame.getState().drill);
     setScore(0);
     setResult(null);
-    setCount(3);
+    setCount(1);   // the player knows the game: one beat and go
     setRound(round + 1);
     setPhase('count');
   };
@@ -108,7 +113,7 @@ export default function Talim() {
   if (!drill) return <View style={{ flex: 1, backgroundColor: colors.ink }} />;
   const key = drill.key;
 
-  if (phase === 'result' && result) return <Result r={result} insets={insets} busy={busy} onOk={() => router.back()} onAgain={() => void again()} />;
+  if (phase === 'result' && result) return <Result r={result} insets={insets} busy={busy} onOk={() => router.back()} onAgain={(practice) => void again(practice)} />;
 
   const Game = GAMES[key];
   return (
@@ -134,12 +139,12 @@ export default function Talim() {
         <StarTrack
           score={score} stars={drill.stars}
           left={t(`talim.unit.${key}` as Key, { n: score })}
-          right={t('talim.kerem', { n: drill.kerem })}
+          right={drill.practice ? t('talim.practice') : t('talim.kerem', { n: drill.kerem })}
         />
       </View>
 
       <View style={{ flex: 1 }}>
-        <Game key={round} ref={game} seed={drill.seed} tier={drill.tier} running={phase === 'play'} onScore={setScore} onDone={i => void finish(i)} />
+        <Game key={round} ref={game} seed={drill.seed} tier={drill.tier} running={phase === 'play'} onScore={setScore} onDone={i => void finish(i)} onFail={pitchFailed} />
         {phase === 'count' && (
           <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', gap: 18, backgroundColor: 'rgba(13,13,13,.55)', paddingHorizontal: 24 }}>
             <Pop key={count}><T w={600} size={72} color={colors.l600}>{Math.max(1, count)}</T></Pop>
@@ -167,14 +172,14 @@ const STAR_SFX: SfxId[] = ['star_pop_1', 'star_pop_2', 'star_pop_3'];
 const RESULT_SFX: SfxId[] = ['count_tick', 'whistle_start', ...STAR_SFX, 'card_pop', 'badge_shine', 'record_fanfare', 'crowd_groan'];
 /** The sounds each mini game plays, loaded before the countdown. */
 const GAME_SFX: Record<DrillKey, SfxId[]> = {
-  sut: ['sling_pull', 'kick', 'kick_power', 'can_hit', 'glass_crack'],
+  sut: ['kick', 'kick_power', 'net', 'post', 'can_hit', 'unlock', 'error'],
   pas: ['kick', 'kick_power', 'wall_thud', 'error', 'unlock'],
   hiz: ['lane_whoosh', 'crate_bump', 'shop_bell'],
   fizik: ['stair_step', 'out_of_breath', 'whistle_end'],
-  omuz: ['ball_steal', 'dribble_past', 'unlock'],
+  omuz: ['ball_steal', 'dribble_past', 'unlock', 'kick'],
 };
 
-function Result({ r, insets, busy, onOk, onAgain }: { r: DrillOutcome; insets: { top: number; bottom: number }; busy: boolean; onOk(): void; onAgain(): void }) {
+function Result({ r, insets, busy, onOk, onAgain }: { r: DrillOutcome; insets: { top: number; bottom: number }; busy: boolean; onOk(): void; onAgain(practice: boolean): void }) {
   const g = useGame();
   const stat = DRILLS[r.key].stat;
   const newRecord = r.score > 0 && (r.record.previous === null || r.score > r.record.previous);
@@ -182,10 +187,10 @@ function Result({ r, insets, busy, onOk, onAgain }: { r: DrillOutcome; insets: {
     ? `${t('talim.newRecord', { n: r.score })}${r.score > r.kerem ? ` · ${t('talim.beatKerem')}` : ''}`
     : r.record.best > 0 ? t('talim.recordLine', { best: r.record.best, kerem: r.kerem }) : t('talim.kerem', { n: r.kerem });
   // 3 stars on the drill of the day or on omuz oku: today's mahalle match gets the "work" shooting bonus (match-start).
-  const prep = r.stars === 3 && g.mahalleToday?.played === false && (r.key === 'omuz' || SERVER_DRILL[r.key] === dailyDrill(istanbulDay(Date.now())));
+  const prep = !r.practice && r.stars === 3 && g.mahalleToday?.played === false && (r.key === 'omuz' || SERVER_DRILL[r.key] === dailyDrill(istanbulDay(Date.now())));
   const badge = drillBadge(SERVER_DRILL[r.key], r.record.best, DEFAULT_CONFIG.training);
   const newBadge = badge > drillBadge(SERVER_DRILL[r.key], r.record.previous, DEFAULT_CONFIG.training) ? badge : 0;
-  const line = prep ? t('daily.ready') : r.stars >= 3 ? t('talim.burak.top') : t(`talim.burak.${r.key}` as Key);
+  const line = r.practice ? t('talim.burak.practice') : prep ? t('daily.ready') : r.stars >= 3 ? t('talim.burak.top') : t(`talim.burak.${r.key}` as Key);
   const can = g.trainFree > 0 || g.energy > 0;
   // Online the AP per point grows with the stat (GDD v3.1); the offline prototype keeps 3.
   const need = g.mode === 'online' ? apNeed(r.after, DEFAULT_CONFIG.training) : 3;
@@ -198,9 +203,9 @@ function Result({ r, insets, busy, onOk, onAgain }: { r: DrillOutcome; insets: {
   useEffect(() => {
     const cues: [number, SfxId][] = r.stars === 0 ? [[200, 'crowd_groan']] : [];
     for (let i = 0; i < r.stars; i++) cues.push([150 + i * 180, STAR_SFX[i]!]);
-    if (!omuz) cues.push([at.stat, 'card_pop']);
+    if (!omuz && !r.practice) cues.push([at.stat, 'card_pop']);
     if (r.bootAp > 0) cues.push([at.boots, 'card_pop']);
-    cues.push([at.xp, 'card_pop']);
+    if (!r.practice) cues.push([at.xp, 'card_pop']);
     if (prep) cues.push([at.prep, 'card_pop']);
     if (r.trust > 0) cues.push([at.trust, 'card_pop']);
     if (newBadge) cues.push([at.badge, 'badge_shine']);
@@ -234,8 +239,9 @@ function Result({ r, insets, busy, onOk, onAgain }: { r: DrillOutcome; insets: {
         </View>
       </View>
 
-      {/* What the drill paid, as cards: the stat and its steps to the next point, XP, then the extras. */}
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 4 }}>
+      {/* What the drill paid, as cards: the stat and its steps to the next point, XP, then the extras. A serbest antrenman paid nothing: one line says so. */}
+      {r.practice && <T w={500} size={14} color={colors.g300} style={{ textAlign: 'center' }}>{t('talim.practiceNote')}</T>}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 4, display: r.practice ? 'none' : 'flex' }}>
         {!omuz && (
           <RewardCard
             icon={<Ico name={DRILL_ICON[r.key]} size={44} />} value={r.statUp ? `+${r.statUp}` : `${r.after}`}
@@ -266,15 +272,15 @@ function Result({ r, insets, busy, onOk, onAgain }: { r: DrillOutcome; insets: {
         >
           <T w={600} size={17}>{t('common.ok')}</T>
         </PressableScale>
-        <Cta style={{ flex: 1.4 }} busy={busy} disabled={!can} off={!can} onPress={onAgain} accessibilityLabel={can ? t('train.again') : t('train.noEnergy')}>
-          <T w={600} size={17} color={can ? colors.ink : colors.g200}>{can ? t('train.again') : t('train.noEnergy')}</T>
-          {can && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, backgroundColor: 'rgba(13,13,13,.12)', borderRadius: 12, paddingVertical: 3, paddingHorizontal: 8 }}>
-              {g.trainFree > 0
-                ? <T w={600} size={13} color={colors.ink}>{t('train.freeShort', { n: g.trainFree })}</T>
-                : <><Icon name="bolt" size={15} color={colors.ink} /><T w={600} size={14} color={colors.ink}>1</T></>}
-            </View>
-          )}
+        {/* Out of free drills and energy: the next round is a serbest antrenman, never a dead end. */}
+        <Cta style={{ flex: 1.4 }} busy={busy} onPress={() => onAgain(!can)} accessibilityLabel={can ? t('train.again') : t('talim.practiceAgain')}>
+          <T w={600} size={17} color={colors.ink}>{t('train.again')}</T>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, backgroundColor: 'rgba(13,13,13,.12)', borderRadius: 12, paddingVertical: 3, paddingHorizontal: 8 }}>
+            {g.trainFree > 0
+              ? <T w={600} size={13} color={colors.ink}>{t('train.freeShort', { n: g.trainFree })}</T>
+              : g.energy > 0 ? <><Icon name="bolt" size={15} color={colors.ink} /><T w={600} size={14} color={colors.ink}>1</T></>
+                : <T w={600} size={13} color={colors.ink}>{t('talim.practiceShort')}</T>}
+          </View>
         </Cta>
       </View>
     </View>

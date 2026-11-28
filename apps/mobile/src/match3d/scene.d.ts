@@ -25,8 +25,19 @@ export type SceneResult =
  * go. A side is a pass or a slide, with the ring timing at that instant (0..1000).
  */
 export type SceneSwipe =
-  | { kind: 'shot'; aim: number; lift: number; power: number; curl: number; late: boolean }
+  | { kind: 'shot'; aim: number; lift: number; power: number; curl: number; late: boolean; /** Drills: ms on the drill clock when the stroke was read. */ t?: number }
   | { kind: 'side'; side: 'left' | 'right'; timing: number };
+
+/** A target of hedef şut, in goal units (see HedefTarget in packages/economy); `period`: ms of one swing. */
+export interface SceneTarget { x: number; y: number; r: number; gold: boolean; amp: number; phase: number; period: number }
+
+/**
+ * A drill ball or run on the training pitch. With `targets` it is hedef şut: nobody in goal,
+ * rings to hit, and consecutive balls open without a cut. `now`: the drill clock (ms since the
+ * round began) as this moment starts. `fire`: the combo is on, the ball leaves a gold trail.
+ * `speed`: the forward's speed in a defense run, m/s.
+ */
+export interface SceneDrill { targets?: SceneTarget[]; now?: number; fire?: boolean; speed?: number }
 
 export interface SceneMoment {
   /** A penalty is a shot from the spot with nobody but the keeper. */
@@ -39,6 +50,8 @@ export interface SceneMoment {
   skip?: 'stopped' | 'conceded' | 'survived';
   /** Swipe controls for this moment: the scene reads the stroke and reports `on.swipe`. Left out: tap to aim, the screen's buttons do the rest. */
   swipe?: boolean;
+  /** A drill on the training pitch: quick, no crowd, no celebration. */
+  drill?: SceneDrill;
 }
 
 export interface MatchEnv {
@@ -62,6 +75,8 @@ export interface MatchEnv {
   kit?: string;
   /** Their name, for their banner. */
   away?: string;
+  /** The training pitch: no terraces, no crowd. */
+  training?: boolean;
   on: {
     phase(p: ScenePhase): void;
     /** The player touched the goal for the first time in this moment. */
@@ -86,7 +101,7 @@ export interface MatchScene {
   /** The aim in engine units. */
   aim(): { aim: number; lift: number };
   setCharging(v: boolean): void;
-  shoot(s: { power: number; outcome: 'goal' | 'saved' | 'wide' | 'over'; x: number; y: number; perfect: boolean; assisted: boolean; curl?: number }): void;
+  shoot(s: { power: number; outcome: 'goal' | 'saved' | 'wide' | 'over'; x: number; y: number; perfect: boolean; assisted: boolean; curl?: number; /** Drills: what the ball did, for the target that bursts and the slow motion. */ drill?: { hit: number | null; gold: boolean; combo: number; near: boolean } }): void;
   /** Timing of the defense or pass ring right now, 0..1000. */
   timing(): number;
   tackle(side: 1 | -1, timing: number, outcome: 'stopped' | 'conceded' | 'survived'): void;
@@ -96,6 +111,8 @@ export interface MatchScene {
   ready: Promise<void>;
   /** Test hook: steps the game clock and draws once. */
   sim(sec: number): void;
+  /** Test hook: where the ball and the drill's targets are on the screen, px. */
+  drillPx(): { k: number; ball: { x: number; y: number }; targets: { x: number; y: number; gold: boolean }[] };
   /** Test hook: what the last frame drew. */
   stats(): { calls: number; triangles: number; programs: number; textures: number; geometries: number };
   dispose(): void;

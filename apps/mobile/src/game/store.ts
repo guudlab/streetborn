@@ -1,5 +1,5 @@
 import {
-  computeRating, currentEnergy, DEFAULT_CONFIG, defenseTier, drillGain, drillScore, drillStars, drillTier, keremRecord, levelForXp, matchReward, starsGrade,
+  computeRating, currentEnergy, DEFAULT_CONFIG, defenseTier, drillGain, drillScore, drillStars, drillTier, keremRecord, levelForXp, matchReward, starScores, starsGrade,
   type DrillInputs, type DrillName, type Tier,
 } from '@streetborn/economy';
 import {
@@ -91,6 +91,8 @@ export interface LiveDrill {
   /** Scores for 1, 2 and 3 stars. */
   stars: [number, number, number];
   record: number | null; kerem: number;
+  /** Serbest antrenman: played for the record, spends and pays nothing. */
+  practice: boolean;
 }
 
 /** What a finished mini game paid, for the result screen. */
@@ -102,6 +104,8 @@ export interface DrillOutcome {
   record: { best: number; previous: number | null }; kerem: number;
   /** Coach trust from the drill of the day at a club. */
   trust: number;
+  /** Serbest antrenman: nothing was paid. */
+  practice: boolean;
 }
 
 export const SERVER_STAT: Record<StatKey, ServerStat> = { sut: 'shooting', pas: 'passing', hiz: 'pace', fizik: 'stamina' };
@@ -212,7 +216,7 @@ interface GameState {
   advance(): { done: boolean; from: number; to: number };
   finishMatch(): Promise<PostMatch>;
   /** Starts a mini game: spends today's free drill or 1 energy. Online the server hands out the seed. */
-  startDrill(key: DrillKey): Promise<'ok' | 'no_energy' | 'error'>;
+  startDrill(key: DrillKey, practice?: boolean): Promise<'ok' | 'no_energy' | 'error'>;
   /** Ends the mini game with what the player did. Online the server scores it again and pays AP. */
   finishDrill(inputs: DrillInputs): Promise<DrillOutcome | null>;
   /** Buys a pair of krampon for coin (online only). */
@@ -820,15 +824,15 @@ export const useGame = create<GameState>()((set, get) => ({
     return post;
   },
 
-  async startDrill(key) {
+  async startDrill(key, practice = false) {
     const s = get();
     const tc = config.training;
     if (s.mode === 'online') {
       try {
-        const r = await apiStartDrill(SERVER_DRILL[key]);
+        const r = await apiStartDrill(SERVER_DRILL[key], practice);
         set({
-          drill: { key, session: r.session, seed: r.seed, tier: r.tier, stars: r.stars, record: r.record, kerem: r.kerem },
-          ...(r.kind === 'free' ? { trainFree: Math.max(0, s.trainFree - 1) } : { trainFree: 0 }),
+          drill: { key, session: r.session, seed: r.seed, tier: r.tier, stars: r.stars, record: r.record, kerem: r.kerem, practice: r.kind === 'practice' },
+          ...(r.kind === 'practice' ? {} : r.kind === 'free' ? { trainFree: Math.max(0, s.trainFree - 1) } : { trainFree: 0 }),
           ...(r.energy ? { energy: r.energy.energy, energyUpdatedAt: r.energy.updatedAt } : {}),
         });
         return 'ok';
@@ -840,15 +844,16 @@ export const useGame = create<GameState>()((set, get) => ({
     }
     s.syncEnergy();
     let { trainFree, energy } = get();
-    if (trainFree > 0) trainFree--;
+    if (practice) { /* serbest antrenman spends nothing */ }
+    else if (trainFree > 0) trainFree--;
     else if (energy > 0) energy--;
     else return 'no_energy';
     const stat = SERVER_DRILL[key];
     set({
       trainFree, energy,
       drill: {
-        key, session: null, seed: randomSeed(), tier: key === 'omuz' ? defenseTier(s.level) : drillTier(s.stats[key], tc), stars: tc.drillStars[stat],
-        record: s.drillRecords[key] ?? null, kerem: keremRecord(stat, s.level, tc),
+        key, session: null, seed: randomSeed(), tier: key === 'omuz' ? defenseTier(s.level) : drillTier(s.stats[key], tc), stars: starScores(stat, tc),
+        record: s.drillRecords[key] ?? null, kerem: keremRecord(stat, s.level, tc), practice,
       },
     });
     return 'ok';
@@ -872,7 +877,7 @@ export const useGame = create<GameState>()((set, get) => ({
       set({
         xp: r.player.xp, level: r.player.level, coins: r.player.coin,
         ...(r.stat && { stats: { ...s.stats, [key]: r.stat.after }, drillProgress: { ...s.drillProgress, [key]: r.stat.ap } }),
-        drillStars: { ...s.drillStars, [key]: Math.max(s.drillStars[key] ?? 0, r.stars) },
+        ...(!d.practice && { drillStars: { ...s.drillStars, [key]: Math.max(s.drillStars[key] ?? 0, r.stars) } }),
         drillRecords: { ...s.drillRecords, [key]: r.record.best },
         boots: r.boots && r.boots.usesLeft > 0 ? r.boots : r.boots ? null : s.boots,
       });
@@ -880,7 +885,7 @@ export const useGame = create<GameState>()((set, get) => ({
       out = {
         key, score: r.score, stars: r.stars, grade: GRADE_TR[r.grade], ap: r.ap, bootAp: r.bootAp, xp: r.xp,
         ups: r.player.level - s.level, statUp: r.stat ? r.stat.after - r.stat.before : 0, before: r.stat?.before ?? 0, after: r.stat?.after ?? 0,
-        progress: r.stat?.ap ?? 0, record: r.record, kerem: d.kerem, trust: r.trust ?? 0,
+        progress: r.stat?.ap ?? 0, record: r.record, kerem: d.kerem, trust: r.trust ?? 0, practice: d.practice,
       };
     } else {
       // Offline: the same scoring, the prototype's 3 AP per point, nothing saved.
@@ -890,7 +895,7 @@ export const useGame = create<GameState>()((set, get) => ({
       const stars = drillStars(stat, score, tc);
       const grade = starsGrade(stars);
       // Omuz oku trains no stat: XP only.
-      const gain = key === 'omuz' ? { ap: 0, xp: drillGain(grade, tc).xp } : drillGain(grade, tc);
+      const gain = d.practice ? { ap: 0, xp: 0 } : key === 'omuz' ? { ap: 0, xp: drillGain(grade, tc).xp } : drillGain(grade, tc);
       const xp = s.xp + gain.xp;
       const level = Math.max(s.level, levelForXp(xp));
       let progress = key === 'omuz' ? 0 : s.drillProgress[key] + gain.ap;
@@ -902,12 +907,12 @@ export const useGame = create<GameState>()((set, get) => ({
       set({
         level, xp,
         ...(key !== 'omuz' && { drillProgress: { ...s.drillProgress, [key]: progress }, stats: { ...s.stats, [key]: before + statUp } }),
-        drillStars: { ...s.drillStars, [key]: Math.max(s.drillStars[key] ?? 0, stars) },
+        ...(!d.practice && { drillStars: { ...s.drillStars, [key]: Math.max(s.drillStars[key] ?? 0, stars) } }),
         drillRecords: { ...s.drillRecords, [key]: best },
       });
       out = {
         key, score, stars, grade: GRADE_TR[grade], ap: gain.ap, bootAp: 0, xp: gain.xp, ups: level - s.level, statUp,
-        before, after: before + statUp, progress, record: { best, previous }, kerem: d.kerem, trust: 0,
+        before, after: before + statUp, progress, record: { best, previous }, kerem: d.kerem, trust: 0, practice: d.practice,
       };
     }
     set({ drill: null });

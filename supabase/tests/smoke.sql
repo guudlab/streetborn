@@ -543,6 +543,25 @@ do $$ declare p uuid := '00000000-0000-0000-0000-000000000962'; s1 bigint; s2 bi
 end $$;
 reset role;
 
+-- Serbest antrenman: no free drill and no energy spent, nothing paid, no stars in the log, the record kept.
+insert into auth.users values ('00000000-0000-0000-0000-000000000963');
+set role service_role;
+do $$ declare p uuid := '00000000-0000-0000-0000-000000000963'; s1 bigint; r jsonb; w wallets%rowtype; x bigint; begin
+  select * into w from wallets where player_id = p;
+  select xp into x from players where id = p;
+  s1 := start_drill(p, 'shooting', 'practice', null, 31, 0::smallint, w.version, w.energy, w.energy_updated_at);
+  if (select count(*) from training_log where player_id = p and kind = 'free') <> 0 then raise exception 'practice used a free drill'; end if;
+  if (select version from wallets where player_id = p) <> w.version then raise exception 'practice touched the wallet'; end if;
+  r := finish_drill(p, s1, 40, null, null, 40::smallint, 0::smallint, 40::smallint, 0::smallint, 0::smallint, 0, 1, null, null, 0::smallint);
+  if r->>'best' <> '40' then raise exception 'practice record not kept: %', r; end if;
+  if (select xp from players where id = p) <> x or (select ap_shooting from player_stats where player_id = p) <> 0 then raise exception 'practice paid something'; end if;
+  if exists (select 1 from training_log where player_id = p and stars is not null) then raise exception 'practice logged stars'; end if;
+  begin perform start_drill(p, 'shooting', 'private', null, 32, 0::smallint, w.version, w.energy, w.energy_updated_at); raise exception 'should have failed';
+  exception when others then if sqlerrm <> 'bad_kind' then raise; end if; end;
+  raise notice 'practice drill: ok';
+end $$;
+reset role;
+
 -- Omuz oku moves no stat but keeps stars and the record; three days in a row add a free drill.
 set role service_role;
 do $$ declare p uuid := '00000000-0000-0000-0000-000000000962'; w record; s1 bigint; r jsonb; before jsonb; begin

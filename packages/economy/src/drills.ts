@@ -2,8 +2,9 @@ import type { TrainingConfig } from './config.ts';
 import { rng } from './random.ts';
 import { STAT_NAMES, type DrillGrade, type StatName } from './training.ts';
 
-// Burak abi's mini games, one per stat (antrenman doc, decision 1A): teneke devirme
-// (shooting), duvar pası (passing), bakkala koş (pace) and merdiven (stamina).
+// Burak abi's mini games, one per stat (antrenman doc, decision 1A): hedef şut
+// (shooting, on the 3D pitch; it replaced teneke devirme), duvar pası (passing),
+// bakkala koş (pace) and merdiven (stamina).
 // The server hands out a seed, the app plays the game with these functions and
 // sends the raw inputs back, and the `train` Edge Function scores them again with
 // the same code. Integer math only, so both sides agree to the point.
@@ -16,115 +17,125 @@ export type Tier = 0 | 1 | 2;
 export type DrillName = StatName | 'defense';
 export const DRILL_NAMES: readonly DrillName[] = [...STAT_NAMES, 'defense'];
 
-// ---------------------------------------------------------------------------
-// Teneke devirme: six cans on a crate; aim, then stop the power bar. Field x runs
-// −1000..1000, y 0 (ground)..1400 (top of the scene).
-// ---------------------------------------------------------------------------
-
-export const TENEKE_BALLS = 4;
-export const TENEKE_CRATE = 250;
-export const TENEKE_CAN_H = 200;
-/** A ball this high breaks the teyze's window: she keeps the next ball too. */
-export const TENEKE_WINDOW = 1100;
-export const TENEKE_BALL_R = 40;
 /** The power bar uses the match engine's zones: target 750, perfect ±60, on time ±150. */
 export const POWER_TARGET = 750;
 export const POWER_PERFECT = 60;
 export const POWER_TIMED = 150;
-const CAN_W = [170, 150, 130] as const;
 
-export interface Can {
-  /** Centre x and bottom y. */
-  x: number; y: number; w: number; h: number;
-  /** The two cans this one stands on. */
-  on: [number, number] | null;
+// ---------------------------------------------------------------------------
+// Hedef şut (shooting, 3D pitch): ten balls at two targets hanging in the goal. The
+// shot is the match's swipe: aim and lift in goal units (x −1000..1000 post to post,
+// y 0..1000 ground to bar) and the power of the stroke. Hits in a row are a combo
+// that multiplies the points (up to ×4); from the third the player is "on fire" and
+// every new target is gold, worth double. A miss ends the combo. Targets shrink in
+// the second half of the round and the late ones swing sideways.
+// ---------------------------------------------------------------------------
+
+export const HEDEF_BALLS = 10;
+export const HEDEF_COMBO_MAX = 4;
+/** Hits in a row from which new targets are gold. */
+export const HEDEF_FIRE = 3;
+/** Target radius in x units (1000 = 2.5 m), by tier; ×85% from the sixth ball. */
+const HEDEF_R = [185, 165, 150] as const;
+/** The shot index from which new targets swing, by tier. */
+const HEDEF_MOVE_FROM = [6, 4, 2] as const;
+const HEDEF_AMP = 200;
+const HEDEF_PERIOD = 2600;
+/** Six cells of the goal: three across, two up. */
+const HEDEF_CELLS: readonly (readonly [number, number])[] = [[-600, 290], [0, 290], [600, 290], [-600, 740], [0, 740], [600, 740]];
+/** A goal unit in millimetres, across and up: the goal is 5 m by 2.2 m. */
+const MM_X = 25, MM_Y = 22;
+
+export interface HedefTarget {
+  /** Which cell it hangs in, and its centre at rest. */
+  cell: number; x: number; y: number;
+  r: number; gold: boolean;
+  /** Sideways swing in x units (0: it hangs still) and where in the swing it starts, ms. */
+  amp: number; phase: number;
 }
-export interface TenekeLayout { cans: Can[]; /** Sideways error direction of each ball, ±1. */ sides: number[] }
-export interface TenekeShot { x: number; y: number; /** Power bar stop 0..1000. */ p: number; t: number }
-export interface TenekeState { down: boolean[]; balls: number; shots: number }
-export interface TenekeHit {
-  /** Where the ball ended up. */
-  hx: number; hy: number;
-  /** The can the ball hit, and every can that fell with it. */
-  hit: number | null; fell: number[];
-  window: boolean;
+export interface HedefShot { x: number; y: number; /** Power of the stroke, 0..1000. */ p: number; t: number }
+export interface HedefState {
+  targets: HedefTarget[];
+  combo: number; score: number; balls: number; shots: number;
+  /** Cells drawn so far: the layout is the seed's, in the order targets were needed. */
+  drawn: number;
+}
+export interface HedefHit {
+  /** Where the ball went, in goal units (y above 1000 is over the bar, |x| above 1000 wide). */
+  x: number; y: number;
+  outcome: 'goal' | 'wide' | 'over';
+  /** Index of the target it hit (in the state before the shot), or null. */
+  hit: number | null;
+  gold: boolean; points: number; combo: number;
   power: 'perfect' | 'timed' | 'off';
 }
 
-export function tenekeLayout(seed: number, tier: Tier): TenekeLayout {
-  const next = rng(`teneke:${seed}`);
-  const c = next(601) - 300;
-  const w = CAN_W[tier];
-  const half = Math.trunc(w / 2);
-  const y0 = TENEKE_CRATE, y1 = y0 + TENEKE_CAN_H, y2 = y1 + TENEKE_CAN_H;
-  const cans: Can[] = [
-    { x: c - w, y: y0, w, h: TENEKE_CAN_H, on: null },
-    { x: c, y: y0, w, h: TENEKE_CAN_H, on: null },
-    { x: c + w, y: y0, w, h: TENEKE_CAN_H, on: null },
-    { x: c - half, y: y1, w, h: TENEKE_CAN_H, on: [0, 1] },
-    { x: c + half, y: y1, w, h: TENEKE_CAN_H, on: [1, 2] },
-    { x: c, y: y2, w, h: TENEKE_CAN_H, on: [3, 4] },
-  ];
-  const sides = Array.from({ length: TENEKE_BALLS }, () => (next(2) ? 1 : -1));
-  return { cans, sides };
+/** Centre x of a target at time t: a triangle wave about its resting place. */
+export function hedefX(tg: HedefTarget, t: number): number {
+  if (!tg.amp) return tg.x;
+  const ph = (t + tg.phase) % HEDEF_PERIOD, u = ph * 2 < HEDEF_PERIOD ? ph * 2 : 2 * HEDEF_PERIOD - ph * 2;
+  return tg.x - tg.amp + Math.trunc((2 * tg.amp * u) / HEDEF_PERIOD);
 }
 
-export const tenekeStart = (): TenekeState => ({ down: [false, false, false, false, false, false], balls: TENEKE_BALLS, shots: 0 });
-
-export const tenekeOver = (s: TenekeState) => s.balls <= 0 || s.down.every(Boolean);
-
-/** How far off target the ball goes for a power bar stop. */
-export function powerError(p: number, tier: Tier): number {
-  const d = Math.abs(p - POWER_TARGET);
-  const e = d <= POWER_PERFECT ? 0
-    : d <= POWER_TIMED ? 60 + Math.trunc(((d - POWER_PERFECT) * 140) / 90)
-      : 200 + Math.trunc((Math.min(d - POWER_TIMED, 300) * 450) / 300);
-  return Math.trunc((e * (100 + 15 * tier)) / 100);
+/** The n-th target the round needs: the seed picks a free cell (never `avoid`, the one just hit). */
+function hedefSpawn(seed: number, tier: Tier, st: Pick<HedefState, 'targets' | 'shots' | 'drawn'>, gold: boolean, avoid: number): HedefTarget {
+  const next = rng(`hedef:${seed}:${st.drawn}`);
+  const free = HEDEF_CELLS.map((_, i) => i).filter((i) => i !== avoid && !st.targets.some((tg) => tg.cell === i));
+  const cell = free[next(free.length)]!;
+  const base = HEDEF_R[tier], r = st.shots >= HEDEF_BALLS / 2 ? Math.trunc((base * 85) / 100) : base;
+  const moves = st.shots >= HEDEF_MOVE_FROM[tier];
+  const [cx, cy] = HEDEF_CELLS[cell]!;
+  return { cell, x: cx + next(121) - 60, y: cy + next(61) - 30, r, gold, amp: moves ? HEDEF_AMP : 0, phase: next(HEDEF_PERIOD) };
 }
 
-/** Plays one ball. A late stop flies high, an early one low. */
-export function tenekeShoot(layout: TenekeLayout, state: TenekeState, shot: TenekeShot, tier: Tier): { state: TenekeState; hit: TenekeHit } {
-  const d = Math.abs(shot.p - POWER_TARGET);
-  const power = d <= POWER_PERFECT ? 'perfect' : d <= POWER_TIMED ? 'timed' : 'off';
-  const e = powerError(shot.p, tier);
-  const side = layout.sides[state.shots] ?? 1;
-  const hx = shot.x + side * Math.trunc(e / 2);
-  const hy = shot.y + (shot.p >= POWER_TARGET ? e : -e);
+export function hedefStart(seed: number, tier: Tier): HedefState {
+  const st: HedefState = { targets: [], combo: 0, score: 0, balls: HEDEF_BALLS, shots: 0, drawn: 0 };
+  for (let i = 0; i < 2; i++) { st.targets.push(hedefSpawn(seed, tier, st, false, -1)); st.drawn++; }
+  return st;
+}
+
+export const hedefOver = (s: HedefState) => s.balls <= 0;
+
+/** Plays one ball. Too hard a stroke flies high, too soft a one drops short. */
+export function hedefShoot(seed: number, tier: Tier, state: HedefState, shot: HedefShot): { state: HedefState; hit: HedefHit } {
+  const d = shot.p - POWER_TARGET, off = Math.abs(d);
+  const power = off <= POWER_PERFECT ? 'perfect' : off <= POWER_TIMED ? 'timed' : 'off';
+  const y = off <= POWER_TIMED ? shot.y : d > 0 ? shot.y + (off - POWER_TIMED) * 4 : Math.max(0, shot.y - Math.trunc(((off - POWER_TIMED) * 3) / 2));
+  const x = shot.x;
+  const outcome = y > 1000 ? 'over' : Math.abs(x) > 1000 ? 'wide' : 'goal';
 
   let hit: number | null = null, best = Infinity;
-  for (let i = 0; i < layout.cans.length; i++) {
-    const c = layout.cans[i]!;
-    if (state.down[i]) continue;
-    if (Math.abs(hx - c.x) > Math.trunc(c.w / 2) + TENEKE_BALL_R) continue;
-    if (hy < c.y - TENEKE_BALL_R / 2 || hy > c.y + c.h + TENEKE_BALL_R / 2) continue;
-    const dist = Math.abs(hx - c.x) + Math.abs(hy - (c.y + Math.trunc(c.h / 2)));
-    if (dist < best) { best = dist; hit = i; }
+  if (outcome === 'goal') {
+    state.targets.forEach((tg, i) => {
+      const dx = (x - hedefX(tg, shot.t)) * MM_X, dy = (y - tg.y) * MM_Y, d2 = dx * dx + dy * dy, r = tg.r * MM_X;
+      if (d2 <= r * r && d2 < best) { best = d2; hit = i; }
+    });
   }
 
-  const down = state.down.slice();
-  const fell: number[] = [];
-  if (hit !== null) {
-    down[hit] = true;
-    fell.push(hit);
-    // Supports have lower indices, so one pass brings down everything above.
-    for (let i = 0; i < layout.cans.length; i++) {
-      const on = layout.cans[i]!.on;
-      if (!down[i] && on && (down[on[0]] || down[on[1]])) { down[i] = true; fell.push(i); }
-    }
+  const shots = state.shots + 1, balls = state.balls - 1;
+  if (hit === null) {
+    // The combo is gone, and with it the gold.
+    const targets = state.targets.map((tg) => ({ ...tg, gold: false }));
+    return { state: { ...state, targets, combo: 0, balls, shots }, hit: { x, y, outcome, hit, gold: false, points: 0, combo: 0, power } };
   }
-  const window = hit === null && hy > TENEKE_WINDOW;
-  const balls = Math.max(0, state.balls - (window ? 2 : 1));
-  return { state: { down, balls, shots: state.shots + 1 }, hit: { hx, hy, hit, fell, window, power } };
+  const was = state.targets[hit]!;
+  const combo = state.combo + 1;
+  const points = Math.min(combo, HEDEF_COMBO_MAX) * (was.gold ? 2 : 1);
+  const rest = state.targets.filter((_, i) => i !== hit);
+  const fresh = hedefSpawn(seed, tier, { targets: rest, shots, drawn: state.drawn }, combo >= HEDEF_FIRE, was.cell);
+  return {
+    state: { targets: [...rest, fresh], combo, score: state.score + points, balls, shots, drawn: state.drawn + 1 },
+    hit: { x, y, outcome, hit, gold: was.gold, points, combo, power },
+  };
 }
 
-export function tenekeScore(seed: number, tier: Tier, shots: readonly TenekeShot[]): number {
-  const layout = tenekeLayout(seed, tier);
-  let s = tenekeStart();
+export function hedefScore(seed: number, tier: Tier, shots: readonly HedefShot[]): number {
+  let s = hedefStart(seed, tier);
   for (const shot of shots) {
-    if (tenekeOver(s)) break;
-    s = tenekeShoot(layout, s, shot, tier).state;
+    if (hedefOver(s)) break;
+    s = hedefShoot(seed, tier, s, shot).state;
   }
-  return s.down.filter(Boolean).length;
+  return s.score;
 }
 
 // ---------------------------------------------------------------------------
@@ -295,61 +306,72 @@ export function merdivenScore(_seed: number, tier: Tier, taps: readonly Tap[]): 
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Omuz oku: Kerem runs at you with the ball and drops a shoulder; slide to that
-// side as the ring closes, the match's defense moment. Five reps judged with duvar
-// pası's windows; a miss does not end the run.
+// Omuz oku (3D pitch): Kerem runs at you with the ball and drops a shoulder; slide
+// to that side as he arrives, the match's defense moment. Five runs. Each slide is
+// judged like the match judges it: the right side, and how close to the ring's
+// sweet spot (750 of 0..1000) the slide began. A miss does not end the round.
 // ---------------------------------------------------------------------------
 
 export const OMUZ_REPS = 5;
-/** A tap this close to a rep is its answer (the first one counts); others are ignored. */
-export const OMUZ_REACH = 500;
-const OMUZ_GAP = [2200, 1900, 1600] as const;
+/** How far from the sweet spot still counts, by tier; ±60 is a perfect read. */
+const OMUZ_TIMED = [150, 130, 110] as const;
+/** The forward's speed in the scene, by tier (m/s; the match's forward runs at 4.4). */
+export const OMUZ_SPEED_X10 = [44, 49, 54] as const;
 
-export function omuzReps(seed: number, tier: Tier): Beat[] {
+/** One slide: the side (0 left, 1 right) and the ring timing 0..1000 when it began. A run that was never answered is sent with q 0. */
+export interface OmuzSlide { t: number; s: 0 | 1; q: number }
+
+/** The side the forward goes on each run. */
+export function omuzReps(seed: number, _tier: Tier): Beat[] {
   const next = rng(`omuz:${seed}`);
-  return Array.from({ length: OMUZ_REPS }, (_, i) => ({ t: 1500 + i * OMUZ_GAP[tier] + next(400), s: next(2) as 0 | 1 }));
+  return Array.from({ length: OMUZ_REPS }, (_, i) => ({ t: 1500 + i * 2200 + next(400), s: next(2) as 0 | 1 }));
 }
 
-/** The first tap near a rep, if any. */
-export const omuzAnswer = (rep: Beat, taps: readonly Tap[]) => taps.find((x) => Math.abs(x.t - rep.t) <= OMUZ_REACH);
+export function omuzJudge(rep: Beat, slide: OmuzSlide | undefined, tier: Tier): PasJudge {
+  if (!slide || slide.s !== rep.s) return 'miss';
+  const d = Math.abs(slide.q - POWER_TARGET);
+  return d <= POWER_PERFECT ? 'perfect' : d <= OMUZ_TIMED[tier] ? 'good' : 'miss';
+}
 
-/** 2 for a perfect read, 1 for a good one, out of 10. */
-export function omuzScore(seed: number, tier: Tier, taps: readonly Tap[]): number {
+/** 2 for a perfect read, 1 for a good one, out of 10. The n-th slide answers the n-th run. */
+export function omuzScore(seed: number, tier: Tier, slides: readonly OmuzSlide[]): number {
   let score = 0;
-  for (const rep of omuzReps(seed, tier)) {
-    const tap = omuzAnswer(rep, taps);
-    const j = tap ? pasJudge(rep, tap, tier) : 'miss';
+  omuzReps(seed, tier).forEach((rep, i) => {
+    const j = omuzJudge(rep, slides[i], tier);
     score += j === 'perfect' ? 2 : j === 'good' ? 1 : 0;
-  }
+  });
   return score;
 }
 
 /** Omuz oku trains no stat, so it gets harder with the level instead. */
 export const defenseTier = (level: number): Tier => (level >= 20 ? 2 : level >= 10 ? 1 : 0);
 
-export type DrillInputs = TenekeShot[] | Tap[] | Move[];
+export type DrillInputs = HedefShot[] | Tap[] | Move[] | OmuzSlide[];
 
-const MAX_INPUTS: Record<DrillName, number> = { shooting: TENEKE_BALLS, passing: PAS_BEATS + 8, pace: 200, stamina: 400, defense: 40 };
-const LAST_T: Record<DrillName, number> = { shooting: 120_000, passing: 40_000, pace: 30_000, stamina: MERDIVEN_MS + 2000, defense: 20_000 };
+const MAX_INPUTS: Record<DrillName, number> = { shooting: HEDEF_BALLS, passing: PAS_BEATS + 8, pace: 200, stamina: 400, defense: OMUZ_REPS };
+const LAST_T: Record<DrillName, number> = { shooting: 180_000, passing: 40_000, pace: 30_000, stamina: MERDIVEN_MS + 2000, defense: 120_000 };
 
 const int = (v: unknown, lo: number, hi: number): v is number => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi;
 
 /**
  * Checks the shape of the inputs the app sent for a drill. Times must not go
- * backwards (and teneke shots come one after another). Null when anything is off.
+ * backwards (and shots come one after another). Null when anything is off.
  */
 export function parseDrillInputs(stat: DrillName, raw: unknown): DrillInputs | null {
   if (!Array.isArray(raw) || raw.length > MAX_INPUTS[stat]) return null;
   let last = -1;
-  const out: (TenekeShot | Tap | Move)[] = [];
+  const out: (HedefShot | Tap | Move | OmuzSlide)[] = [];
   for (const v of raw as Record<string, unknown>[]) {
     if (typeof v !== 'object' || v === null || !int(v.t, 0, LAST_T[stat]) || (v.t as number) < last) return null;
     if (stat === 'shooting') {
-      if ((v.t as number) === last || !int(v.x, -1000, 1000) || !int(v.y, 0, 1400) || !int(v.p, 0, 1000)) return null;
+      if ((v.t as number) === last || !int(v.x, -1000, 1000) || !int(v.y, 0, 1000) || !int(v.p, 0, 1000)) return null;
       out.push({ x: v.x, y: v.y, p: v.p, t: v.t as number });
     } else if (stat === 'pace') {
       if (v.d !== -1 && v.d !== 1) return null;
       out.push({ t: v.t as number, d: v.d });
+    } else if (stat === 'defense') {
+      if ((v.s !== 0 && v.s !== 1) || !int(v.q, 0, 1000)) return null;
+      out.push({ t: v.t as number, s: v.s, q: v.q });
     } else {
       if (v.s !== 0 && v.s !== 1) return null;
       out.push({ t: v.t as number, s: v.s });
@@ -364,11 +386,11 @@ export const lastInputAt = (inputs: DrillInputs) => (inputs.length ? inputs[inpu
 
 export function drillScore(stat: DrillName, seed: number, tier: Tier, inputs: DrillInputs): number {
   switch (stat) {
-    case 'shooting': return tenekeScore(seed, tier, inputs as TenekeShot[]);
+    case 'shooting': return hedefScore(seed, tier, inputs as HedefShot[]);
     case 'passing': return pasScore(seed, tier, inputs as Tap[]);
     case 'pace': return kosScore(seed, tier, inputs as Move[]);
     case 'stamina': return merdivenScore(seed, tier, inputs as Tap[]);
-    case 'defense': return omuzScore(seed, tier, inputs as Tap[]);
+    case 'defense': return omuzScore(seed, tier, inputs as OmuzSlide[]);
   }
 }
 
@@ -377,8 +399,12 @@ export function drillTier(statValue: number, cfg: TrainingConfig): Tier {
   return statValue >= cfg.drillTierFrom[1] ? 2 : statValue >= cfg.drillTierFrom[0] ? 1 : 0;
 }
 
+/** The scores for 1, 2 and 3 stars. Hedef şut has its own key, so a live override written for teneke cannot apply to it. */
+export const starScores = (stat: DrillName, cfg: TrainingConfig): [number, number, number] => (stat === 'shooting' ? cfg.hedefStars : cfg.drillStars[stat]);
+const badgeScores = (stat: DrillName, cfg: TrainingConfig): [number, number, number] => (stat === 'shooting' ? cfg.hedefBadges : cfg.drillBadges[stat]);
+
 export function drillStars(stat: DrillName, score: number, cfg: TrainingConfig): 0 | 1 | 2 | 3 {
-  const [one, two, three] = cfg.drillStars[stat];
+  const [one, two, three] = starScores(stat, cfg);
   return score >= three ? 3 : score >= two ? 2 : score >= one ? 1 : 0;
 }
 
@@ -390,7 +416,7 @@ export const starsGrade = (stars: number): DrillGrade => (stars >= 3 ? 'perfect'
  * 2-star score at level 0, growing to the 3-star score by level 20.
  */
 export function keremRecord(stat: DrillName, level: number, cfg: TrainingConfig): number {
-  const [, two, three] = cfg.drillStars[stat];
+  const [, two, three] = starScores(stat, cfg);
   return two + Math.trunc(((three - two) * Math.min(Math.max(level, 0), 20)) / 20);
 }
 
@@ -403,5 +429,5 @@ export const dailyDrill = (day: string): StatName => STAT_NAMES[rng(`gunun-talim
 
 /** Usta badge a best score has earned: 0 none, 1 bronze, 2 silver, 3 gold. Only for show. */
 export function drillBadge(drill: DrillName, best: number | null | undefined, cfg: TrainingConfig): 0 | 1 | 2 | 3 {
-  return cfg.drillBadges[drill].filter((at) => (best ?? -1) >= at).length as 0 | 1 | 2 | 3;
+  return badgeScores(drill, cfg).filter((at) => (best ?? -1) >= at).length as 0 | 1 | 2 | 3;
 }

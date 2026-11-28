@@ -17,6 +17,9 @@ import { buzz, Caps, CoachFace, Cta, H1, T } from '../../ui/kit.tsx';
 import { PressableScale } from '../../ui/motion.tsx';
 import { Amount, bootIcon, Bubble, Ico, Segments, Tile, type IconAsset } from '../../ui/sade.tsx';
 import { Star } from '../../ui/drills/common.tsx';
+import { pitchModels } from '../../ui/drills/Saha3D.tsx';
+import { preloadModels } from '../../ui/Model3D.tsx';
+import { DEFAULT_CHARACTER } from '../../game/character.ts';
 import { t, type Key } from '../../i18n/index.ts';
 
 /** Progress ring around a stat's icon: full means the next point is earned. */
@@ -67,12 +70,16 @@ export default function Gelisim() {
   const coach = g.career?.contract?.active ? t('train.private.clubCoach') : t('train.private.burak');
 
   useEffect(() => { if (online) void useGame.getState().refreshTraining(); }, [online]);
+  // The training pitch's models (the match's own files), fetched while the player picks a drill.
+  const hero = (g.character ?? DEFAULT_CHARACTER).hero;
+  useEffect(() => { const id = setTimeout(() => preloadModels(pitchModels(hero)), 800); return () => clearTimeout(id); }, [hero]);
 
   const pick = (k: DrillKey) => { if (busy) return; setSel(k); setLast(null); };
   const startDrill = async () => {
     setLast(null);
     setBusy(true);
-    const r = await useGame.getState().startDrill(sel);
+    // Out of free drills and energy: a serbest antrenman (pays nothing, keeps the record).
+    const r = await useGame.getState().startDrill(sel, !can);
     setBusy(false);
     if (r === 'no_energy') return openEnergySheet();
     if (r !== 'ok') return toast(t('train.failed'), 'error');
@@ -153,18 +160,17 @@ export default function Gelisim() {
       {online && g.level >= BOOTS_FROM && <BootsChip />}
       <View style={{ flexDirection: 'row', gap: 8 }}>
         <Cta
-          style={{ flex: 1 }} disabled={!can} off={!can} busy={busy}
+          style={{ flex: 1 }} busy={busy}
           onPress={() => void startDrill()}
-          accessibilityLabel={`${d.name}: ${can ? t('common.start') : t('train.noEnergy')}`}
+          accessibilityLabel={`${d.name}: ${can ? t('common.start') : t('talim.practiceAgain')}`}
         >
-          <T w={600} size={17} color={can ? colors.ink : colors.g200}>{can ? d.name : t('train.noEnergy')}</T>
-          {can && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, backgroundColor: 'rgba(13,13,13,.12)', borderRadius: 12, paddingVertical: 2, paddingHorizontal: 8 }}>
-              {g.trainFree > 0
-                ? <T w={600} size={13} color={colors.ink}>{t('train.freeShort', { n: g.trainFree })}</T>
-                : <><Icon name="bolt" size={15} color={colors.ink} /><T w={600} size={14} color={colors.ink}>1</T></>}
-            </View>
-          )}
+          <T w={600} size={17} color={colors.ink}>{d.name}</T>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2, backgroundColor: 'rgba(13,13,13,.12)', borderRadius: 12, paddingVertical: 2, paddingHorizontal: 8 }}>
+            {g.trainFree > 0
+              ? <T w={600} size={13} color={colors.ink}>{t('train.freeShort', { n: g.trainFree })}</T>
+              : g.energy > 0 ? <><Icon name="bolt" size={15} color={colors.ink} /><T w={600} size={14} color={colors.ink}>1</T></>
+                : <T w={600} size={13} color={colors.ink}>{t('talim.practiceShort')}</T>}
+          </View>
         </Cta>
         {online && statSel && (
           <PressableScale

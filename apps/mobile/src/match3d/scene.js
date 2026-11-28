@@ -291,7 +291,8 @@ export function createMatch(env) {
   }
 
   // terraces and crowd behind the fences (stands.js)
-  const stands = buildStands(scene, { goalZ: GOAL_Z, goal2Z: GOAL2_Z, kit: env.kit || '#CFFD5C', board: env.board, away: env.away, fans: G.fans || [], module: G.stand, canvasTex, seed: 5 });
+  // (the training pitch is empty: no terraces to build, animate or draw)
+  const stands = env.training ? { cheer() {}, update() {} } : buildStands(scene, { goalZ: GOAL_Z, goal2Z: GOAL2_Z, kit: env.kit || '#CFFD5C', board: env.board, away: env.away, fans: G.fans || [], module: G.stand, canvasTex, seed: 5 });
 
   // -------------------------------------------------------------- particles: confetti + trail + cue ring
   const CONF = 320;
@@ -330,6 +331,52 @@ export function createMatch(env) {
   const floorRing = (tex) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 1.3), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false })); m.rotation.x = -Math.PI / 2; m.position.y = 0.02; m.visible = false; scene.add(m); return m; };
   const mateRings = [floorRing(openTex), floorRing(openTex)];
   const markRing = floorRing(markTex);
+
+  // -------------------------------------------------------------- drill targets (hedef şut)
+  // Rings hanging in the goal mouth. The screen owns the rules (packages/economy drills.ts)
+  // and sends each ball's targets in goal units; a swinging one follows the same triangle
+  // wave as hedefX() there, on the drill clock (ms since the round began).
+  const targetTex = (rgb) => canvasTex(256, 256, (g, w) => {
+    const c = w / 2; g.clearRect(0, 0, w, w);
+    g.fillStyle = `rgba(${rgb},0.1)`; g.beginPath(); g.arc(c, c, c - 8, 0, 7); g.fill();
+    g.strokeStyle = `rgb(${rgb})`; g.lineWidth = 12; g.beginPath(); g.arc(c, c, c - 10, 0, 7); g.stroke();
+    g.lineWidth = 6; g.globalAlpha = 0.7; g.beginPath(); g.arc(c, c, c * 0.52, 0, 7); g.stroke();
+    g.globalAlpha = 1; g.fillStyle = `rgb(${rgb})`; g.beginPath(); g.arc(c, c, c * 0.14, 0, 7); g.fill();
+  });
+  const TARGET_TEX = { lime: targetTex('207,253,92'), gold: targetTex('255,211,106') };
+  const targets = [0, 1, 2].map(() => {
+    const m = new THREE.Mesh(new THREE.CircleGeometry(1, 40), new THREE.MeshBasicMaterial({ map: TARGET_TEX.lime, transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide }));
+    m.visible = false; m.renderOrder = 9; scene.add(m);
+    return { m, d: null, pop: -1 };
+  });
+  let drillT0 = 0;
+  const drillNow = () => Math.round(performance.now() - drillT0);
+  const targetX = (d, t) => { if (!d.amp) return d.x; const ph = (t + d.phase) % d.period, u = ph * 2 < d.period ? ph * 2 : 2 * d.period - ph * 2; return d.x - d.amp + Math.trunc((2 * d.amp * u) / d.period); };
+  function setTargets(list) {
+    targets.forEach((tg, i) => {
+      const d = list && list[i]; tg.d = d || null; tg.pop = -1; tg.m.visible = !!d;
+      if (d) { tg.m.material.map = d.gold ? TARGET_TEX.gold : TARGET_TEX.lime; tg.m.material.opacity = 1; }
+    });
+  }
+  function updateTargets(rdt, time) {
+    const t = S.drillAt ?? drillNow();   // they hold still from the moment the stroke is read
+    for (const tg of targets) {
+      if (!tg.d) continue;
+      const r = (tg.d.r / 1000) * (GW / 2);
+      tg.m.position.set(-(targetX(tg.d, t) / 1000) * (GW / 2), (tg.d.y / 1000) * GH, GOAL_Z - 0.04);
+      if (tg.pop >= 0) { // hit: it bursts outward and is gone
+        tg.pop += rdt / 0.28; tg.m.scale.setScalar(r * (1 + tg.pop * 0.7)); tg.m.material.opacity = Math.max(0, 1 - tg.pop);
+        if (tg.pop >= 1) { tg.d = null; tg.m.visible = false; }
+      } else tg.m.scale.setScalar(r * (1 + Math.sin(time * 4 + tg.m.position.x) * 0.04));
+    }
+  }
+  /** The ball is at the goal plane: the target it hit bursts. */
+  function drillLand() {
+    const h = S.drillShot; if (!h || h.hit === null || h.hit === undefined) return;
+    const tg = targets[h.hit]; if (tg && tg.d) tg.pop = 0;
+    burst(ballHolder.position.clone(), h.gold ? 150 : 70, 3);
+    shake = reduced ? 0 : h.combo >= 3 ? 0.14 : 0.06; buzz(h.combo >= 3 ? [20, 30, 40] : 18);
+  }
 
   // -------------------------------------------------------------- aim reticle
   const reticle = new THREE.Group();
@@ -557,6 +604,11 @@ export function createMatch(env) {
     fans.forEach((f, i) => { if (f.a.cur !== f.a.A.idle) { f.a.snap('idle', { from: i % 4, speed: 0.8 + (i % 3) * 0.12 }); f.feet.reset(); } });
     resetScene();
     const first = S.first; S.first = false;
+    S.drill = m.drill || null; S.drillShot = null; S.drillAt = null;
+    if (S.drill && S.drill.now !== undefined) drillT0 = performance.now() - S.drill.now;
+    setTargets(S.drill && S.drill.targets);
+    trail.forEach((sp) => sp.material.color.setHex(S.drill && S.drill.fire ? 0xffc04a : 0xffffff));
+    keeper.root.visible = !(S.drill && S.drill.targets);
     S.swipe = !!m.swipe; S.swiped = false; S.early = null; S.shotKind = m.kind === 'shot' || m.kind === 'freekick' || m.kind === 'penalty'; S.run = null; stroke = null; ghost = null; toneReticle(null);
     if (S.shotKind) setupShot(m, first);
     else if (m.kind === 'pass') setupPass(m);
@@ -624,7 +676,7 @@ export function createMatch(env) {
     heroM.position.copy(shot.start); heroM.rotation.set(0, Math.atan2(B0.x - shot.start.x, B0.z - shot.start.z) * 0.5 + shot.yaw * 0.5, 0);
     hero.snap('idle', { from: Math.random() * 3 });
     rivalM.visible = false;
-    S.keeperAt = [B0.x * 0.12, GOAL_Z - 0.35, B0.clone()]; keeper.reset(...S.keeperAt);
+    S.keeperAt = [S.drill ? 60 : B0.x * 0.12, GOAL_Z - 0.35, B0.clone()]; keeper.reset(...S.keeperAt);   // target practice: nobody in goal
     aim.set(B0.x < -1 ? 1.4 : B0.x > 1 ? -1.4 : 1.4, 1.3); reticle.position.set(aim.x, aim.y, GOAL_Z - 0.05);
     reticle.scale.setScalar(freekick ? 1.7 : 1); S.reticleScale = freekick ? 1.7 : 1;
     S.aimed = false;
@@ -641,9 +693,9 @@ export function createMatch(env) {
     }
     const camAim = shotCam();
     if (first) { camPos.set(B0.x + 7, 2.2, B0.z + 2.5); camLook.set(0, 1, GOAL_Z); }
-    else { camPos.copy(camAim.pos).addScaledVector(shot.dir, -1.4).add(V(0, 0.35, 0)); camLook.copy(camAim.look); }
-    camTo(camAim.pos, camAim.look, 1.8);
-    later(first ? 1.5 : 1.1, () => { sfx('whistle_start', 0.6); setPhase('aim'); if (S.swipe) { beginRun(true); const e = S.early && readStroke(S.early.s, S.early.t); S.early = null; if (e) emitShot(e, false); } else reticle.visible = true; });
+    else if (!S.drill) { camPos.copy(camAim.pos).addScaledVector(shot.dir, -1.4).add(V(0, 0.35, 0)); camLook.copy(camAim.look); }
+    camTo(camAim.pos, camAim.look, S.drill && !first ? 4.5 : 1.8);   // a drill's next ball: the camera swings back, no cut
+    later(S.drill ? (first ? 1.0 : 0.3) : first ? 1.5 : 1.1, () => { if (!S.drill || first) sfx('whistle_start', 0.6); setPhase('aim'); if (S.swipe) { beginRun(true); const e = S.early && readStroke(S.early.s, S.early.t); S.early = null; if (e) emitShot(e, false); } else reticle.visible = true; });
   }
   function shotCam() {
     // swipe controls: starts further back and closes in with him as the time runs down
@@ -699,7 +751,8 @@ export function createMatch(env) {
   function emitShot(r, late) {
     S.swiped = true; aim.set(r.x, r.y);
     const a = api.aim();
-    on.swipe({ kind: 'shot', aim: a.aim, lift: a.lift, power: r.power, curl: r.curl, late: !!late });
+    if (S.drill) S.drillAt = drillNow();
+    on.swipe({ kind: 'shot', aim: a.aim, lift: a.lift, power: r.power, curl: r.curl, late: !!late, ...(S.drill && { t: S.drillAt }) });
   }
   function expireShot() {
     if (S.swiped) return;
@@ -743,8 +796,9 @@ export function createMatch(env) {
   window.addEventListener('pointercancel', onUp);
 
   /** The player's shot, as told by the engine: power 0..1, outcome and where the ball went. */
-  function shoot({ power, outcome, x, y, perfect, assisted, curl }) {
+  function shoot({ power, outcome, x, y, perfect, assisted, curl, drill }) {
     if (S.phase !== 'aim') return;
+    S.drillShot = drill || null;
     setPhase('runup'); reticle.visible = false; toneReticle(null);
     if (stroke) { ghost = { pts: stroke.pts, rgb: stroke.rgb, a: 1 }; stroke = null; }
     let q = timingGrade(power);
@@ -838,6 +892,12 @@ export function createMatch(env) {
     const goal = kind === 'goal';
     setPhase('resolved');
     on.result({ kind, by, q: flight.q, central: !!S.central, perfect: !!S.perfect });
+    if (S.drill) { // a drill ball: no crowd, no celebration, the next ball is waiting
+      if (goal) { net.x = ballHolder.position.x; net.y = ballHolder.position.y; net.vel = 2.2; sfx('net', 0.5); }
+      else if (kind === 'post') { sfx('post'); shake = reduced ? 0 : 0.08; }
+      later(goal ? 0.4 : 0.6, done);
+      return;
+    }
     if (goal) {
       net.x = ballHolder.position.x; net.y = ballHolder.position.y; net.vel = 2.6; sfx('net');
       camTo(V(ballHolder.position.x * 0.6, 1.5, GOAL_Z - 4.2), V(ballHolder.position.x * 0.8, 1.0, GOAL_Z + 1), 2.6);
@@ -1039,7 +1099,8 @@ export function createMatch(env) {
   function setupDefense(m) {
     setPhase('defend-intro');
     const s = m.attackSide === 'left' ? -1 : 1;   // engine attackSide: the forward goes (and drops his shoulder) this way; +1 = screen right (+x)
-    Object.assign(D, { active: true, t: 0, s, lane: (Math.random() - 0.5) * 0.8, speed: RUN_SPEED, z: DEF_Z - ATT_START - 0.9 * RUN_SPEED, x: 0, dip: 0, cut: 0, cutDir: s, tapped: false, side: 0, timing: 0, result: null, after: null, skip: m.skip, phase: 'approach', slideT: -1, past: false, shotQueued: false, touchPhase: 0, contact: false, hurdle: false, yaw: 0, hurdleT: -1, cutT: 0, brake: undefined, free: false, bvel: null, kick: null, shooting: false, slide: null, shot: null, vel: null, ballV: null });
+    const speed = (S.drill && S.drill.speed) || RUN_SPEED;   // omuz oku: he comes faster at a higher tier
+    Object.assign(D, { active: true, t: 0, s, lane: (Math.random() - 0.5) * 0.8, speed, z: DEF_Z - ATT_START - 0.9 * speed, x: 0, dip: 0, cut: 0, cutDir: s, tapped: false, side: 0, timing: 0, result: null, after: null, skip: m.skip, phase: 'approach', slideT: -1, past: false, shotQueued: false, touchPhase: 0, contact: false, hurdle: false, yaw: 0, hurdleT: -1, cutT: 0, brake: undefined, free: false, bvel: null, kick: null, shooting: false, slide: null, shot: null, vel: null, ballV: null });
     D.x = D.lane;
     heroM.position.set(0, 0, DEF_Z); heroM.rotation.set(0, Math.PI, 0); hero.snap('jockey', { from: 0 });
     useRival(S.defenses++);
@@ -1074,6 +1135,7 @@ export function createMatch(env) {
     // the forward reacts: cut away (beaten) or carry on into the tackle
     later(D.result === 'stopped' ? 99 : 0.12, () => { if (D.result === 'beaten') { D.cut = 1; D.cutDir = read ? side : D.s; } });
     slowTimer = reduced ? 0 : 0.5;
+    if (S.drill && D.result === 'beaten') later(1.5, done);   // a drill ends here: he does not go on to shoot
   }
 
   function updateDefense(dt) {
@@ -1129,6 +1191,7 @@ export function createMatch(env) {
         D.tapped = true; D.result = 'beaten'; D.after = D.skip === 'conceded' ? 'conceded' : 'survived'; D.cut = 1; D.cutDir = D.s; D.side = 0; D.timing = 1000;
         setPhase('tackle'); on.skipped();
         hero.play('idle', { fade: 0.3 });
+        if (S.drill) later(1.2, done);
       }
     } else if (D.slide && D.slideT >= 0) {
       D.slideT += dt; const sl = D.slide; const u = smooth(0, sl.tc * 0.8, D.slideT);
@@ -1157,7 +1220,7 @@ export function createMatch(env) {
     // beaten: hurdle the slide if it came his way, then run at goal and shoot
     if (D.result === 'beaten' && !D.past && D.z > hz + 0.8) { D.past = true; D.cut = 0; }
     if (D.result === 'beaten' && D.side === D.s && !D.hurdle && d < 1.2) { D.hurdle = true; D.hurdleT = 0; rival.play('hurdle', { fade: 0.1, loop: false, speed: 1.5, from: HURDLE_OFF }); later((HURDLE_LAND - HURDLE_OFF) / 1.5, () => rival.play('run', { fade: 0.15, speed: RIVAL_RUN, from: (rivalRun.touchT + D.touchPhase * 2 * rivalRun.dur) % rivalRun.dur }), true); }
-    if (D.past && !D.shotQueued && D.z > GOAL_Z - 8.6) { D.shotQueued = true; rivalShot(); }
+    if (D.past && !D.shotQueued && !S.drill && D.z > GOAL_Z - 8.6) { D.shotQueued = true; rivalShot(); }
     // cue ring over the dropping shoulder
     const sh = bone(rivalM, D.s > 0 ? 'LeftArm' : 'RightArm');
     if (sh) { sh.getWorldPosition(cue.position); cue.material.opacity = D.tapped ? 0 : D.dip * 0.9 * (0.75 + 0.25 * Math.sin(D.t * 12)); }
@@ -1206,6 +1269,7 @@ export function createMatch(env) {
   function defenseStopped() {
     setPhase('resolved');
     on.result({ kind: 'stopped', by: 'us' });
+    if (S.drill) { later(1.1, done); return; }
     sfx('crowd_cheer', 0.7); fansCheer('us', 0.8);
     later(2.6, done);
   }
@@ -1255,7 +1319,7 @@ export function createMatch(env) {
   function startFlight() {
     if (S.phase === 'kick') setPhase('flight');
     flight.active = true; sfx(flight.by === 'us' && S.perfect ? 'kick_power' : 'kick'); buzz(18); fovTarget = 44;
-    later(flight.keeper.delay, keeperGo, true);
+    if (!(S.drill && S.drill.targets)) later(flight.keeper.delay, keeperGo, true);
   }
   function updateBall(dt) {
     if (!flight.active) return;
@@ -1264,7 +1328,7 @@ export function createMatch(env) {
     if (flight.mode === 'curve') {
       flight.u += dt / flight.D;
       const u = Math.min(flight.u, 1); bez(u, pos);
-      if (!slowTimer && (flight.outcome === 'goal' || flight.outcome === 'save') && pos.z > GOAL_Z - 2.2 && !reduced) slowTimer = 0.55;
+      if (!slowTimer && (S.drill ? S.drillShot && (S.drillShot.near || S.drillShot.gold) : flight.outcome === 'goal' || flight.outcome === 'save') && pos.z > GOAL_Z - 2.2 && !reduced) slowTimer = S.drill ? 0.35 : 0.55;
       const hands = keeper.handsWorld();
       if (flight.outcome === 'save' && (pos.distanceTo(hands) < 0.3 || pos.z >= GOAL_Z - 0.4)) {
         flight.mode = 'free'; bezD(u, flight.vel).multiplyScalar(1 / flight.D);
@@ -1274,6 +1338,7 @@ export function createMatch(env) {
       } else if (flight.u >= 1) {
         bezD(1, flight.vel).multiplyScalar(1 / flight.D);
         flight.mode = 'free';
+        if (S.drill) drillLand();
         if (flight.outcome === 'post') { flight.vel.z *= -0.45; flight.vel.x *= -0.6; flight.vel.y = 1.5; resolve('post'); }
         else if (flight.outcome === 'miss') resolve('miss');
       }
@@ -1369,7 +1434,7 @@ export function createMatch(env) {
     for (const x of wall) if (x.m.visible) x.feet.apply(dt);
     for (const f of fans) f.feet.apply(dt);
     heroM.position.y = 0; heroGround.apply(); if (rivalM.visible) { rivalM.position.y = 0; rivalGround.apply(); }
-    updateBall(dt); updateNet(dt); updateConfetti(dt); updateTrail(dt);
+    updateBall(dt); updateNet(dt); updateConfetti(dt); updateTrail(dt); updateTargets(rdt, time);
     ballShadow.position.set(ballHolder.position.x, 0.005, ballHolder.position.z); ballShadow.material.opacity = 0.4 / (1 + ballHolder.position.y * 1.5);
 
     if (S.phase === 'celebrate') celebrateCam(time);
@@ -1431,7 +1496,7 @@ export function createMatch(env) {
 
   const api = {
     /** Sets up a moment: { kind, attackSide?, openSide?, skip? }. The first one opens without a cut. */
-    start(m) { if (S.phase === 'menu') startMoment(m); else cutTo(() => startMoment(m)); },
+    start(m) { if (S.phase === 'menu' || (S.drill && S.drill.targets && m.drill && m.drill.targets)) startMoment(m); else cutTo(() => startMoment(m)); },
     phase: () => S.phase,
     /** The aim in engine units: aim −1000 (left post) .. 1000, lift 0 .. 1000 (bar). */
     aim: () => ({ aim: Math.round(clamp(-aim.x / (GW / 2), -1, 1) * 1000), lift: Math.round(clamp(aim.y / GH, 0, 1) * 1000) }),
@@ -1445,7 +1510,12 @@ export function createMatch(env) {
     /** Resolves once every shader is compiled and the scene is drawing. */
     ready,
     /** Test hook: steps the game clock by `sec` at 60 fps and draws once. */
-    sim(sec) { for (let i = 0; i < sec * 60; i++) step(1 / 60); renderer.info.reset(); composer.render(); },
+    sim(sec) { if (disposed) return; for (let i = 0; i < sec * 60; i++) step(1 / 60); renderer.info.reset(); composer.render(); },
+    /** Test hook: where the ball and the drill's targets are on the screen (px), to aim a stroke at one. */
+    drillPx() {
+      const px = (v) => { const q = v.clone().project(camera); return { x: (q.x * 0.5 + 0.5) * W, y: (-q.y * 0.5 + 0.5) * H }; };
+      return { k: SWIPE.K, ball: px(shot.B0), targets: targets.filter((tg) => tg.d && tg.pop < 0).map((tg) => ({ ...px(tg.m.position), gold: tg.d.gold })) };
+    },
     /** Test hook: what the last frame drew. */
     stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, programs: renderer.info.programs.length, textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries }),
     dispose() {
