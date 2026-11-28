@@ -28,6 +28,8 @@ export interface DrillGameProps {
   onScore(score: number): void;
   /** The game is over; these inputs go to the server. */
   onDone(inputs: DrillInputs): void;
+  /** The 3D pitch could not be built (games on the training pitch only). */
+  onFail?(e: unknown): void;
 }
 
 export interface DrillGameHandle {

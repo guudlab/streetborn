@@ -13,6 +13,8 @@ export interface MatchConfig {
   board: string;
   kit?: string;
   away?: string;
+  /** The training pitch (drills): no crowd. */
+  training?: boolean;
 }
 
 export type ToWebView =

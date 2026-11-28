@@ -58,7 +58,7 @@ async function go(cfg) {
   const ev = (name) => (...a) => post({ t: 'ev', name, a });
   const host = document.getElementById('host');
   scene = createMatch({
-    host, G: assembleG(byKey), board: cfg.board, kit: cfg.kit, away: cfg.away,
+    host, G: assembleG(byKey), board: cfg.board, kit: cfg.kit, away: cfg.away, training: cfg.training,
     tint: tintOf,
     sfx: ev('sfx'),
     on: { phase: ev('phase'), aimed: ev('aimed'), ring: ev('ring'), swipe: ev('swipe'), grade: ev('grade'), result: ev('result'), skipped: ev('skipped'), done: ev('done') },

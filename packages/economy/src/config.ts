@@ -91,6 +91,9 @@ export interface TrainingConfig {
   drillMissXp: number;
   /** Mini game score for 1, 2 and 3 stars (3 stars pay the perfect grade, 2 the good one). */
   drillStars: Record<DrillName, [number, number, number]>;
+  /** Hedef şut (the shooting drill on the 3D pitch): scores for 1, 2 and 3 stars, and for the usta badges. `drillStars.shooting` was teneke's. */
+  hedefStars: [number, number, number];
+  hedefBadges: [number, number, number];
   /** Best scores for the bronze, silver and gold usta badge (profile only, no reward). */
   drillBadges: Record<DrillName, [number, number, number]>;
   /** The mini games get harder (tier 1 and 2) once the stat reaches these values. */
@@ -362,6 +365,8 @@ export const DEFAULT_CONFIG: EconomyConfig = {
     drillGoodXp: 20,
     drillMissXp: 8,
     // Mini game scores: cans down, pass points, obstacles passed, steps climbed.
+    hedefStars: [6, 16, 28],
+    hedefBadges: [34, 44, 54],
     drillStars: { shooting: [2, 4, 6], passing: [10, 28, 56], pace: [12, 18, 24], stamina: [36, 50, 60], defense: [4, 7, 9] },
   drillBadges: { shooting: [4, 5, 6], passing: [40, 70, 100], pace: [18, 22, 24], stamina: [50, 60, 66], defense: [7, 9, 10] },
     drillTierFrom: [60, 80],

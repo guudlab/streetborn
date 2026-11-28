@@ -292,7 +292,7 @@ export interface Boots { id: string; usesLeft: number }
 /** A started mini game: the seed and tier to play, and what it takes for 1, 2 and 3 stars. */
 export interface DrillTicket {
   session: number; seed: number; tier: Tier; stars: [number, number, number];
-  record: number | null; kerem: number; kind: 'free' | 'energy';
+  record: number | null; kerem: number; kind: 'free' | 'energy' | 'practice';
   energy: { energy: number; updatedAt: number } | null;
 }
 export interface DrillFinish {
@@ -305,8 +305,8 @@ export interface DrillFinish {
   /** Coach trust the drill of the day added at a club (0 or 1). */
   trust: number;
 }
-/** Spends today's free drill (then 1 energy) and returns the seed of the mini game. */
-export const startDrill = (stat: DrillName) => call<DrillTicket>('train', { action: 'start', stat });
+/** Spends today's free drill (then 1 energy) and returns the seed of the mini game. `practice`: serbest antrenman, which spends and pays nothing. */
+export const startDrill = (stat: DrillName, practice = false) => call<DrillTicket>('train', { action: 'start', stat, ...(practice && { practice: true }) });
 /** Sends what the player did; the server scores it with the same rules and pays. */
 export const finishDrill = (session: number, inputs: DrillInputs) => call<DrillFinish>('train', { action: 'finish', session, inputs });
 

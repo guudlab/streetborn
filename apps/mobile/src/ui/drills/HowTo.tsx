@@ -97,33 +97,6 @@ const Spot = ({ x, y, r = 24, children }: { x: number; y: number; r?: number; ch
 
 const img = (source: number, w: number, h = w) => <Image source={source} style={{ width: w, height: h }} contentFit="contain" />;
 
-// Teneke: pull the ball back, aim at the cans, let go.
-function TenekeDemo() {
-  const p = useLoop(3000);
-  const ball: Frames = [[0, 0.18, 0.46, 0.5, 0.64], [92, 92, 72, 72, 198]];
-  const ballY: Frames = [[0, 0.18, 0.46, 0.5, 0.64], [126, 126, 148, 148, 40]];
-  const cans = [{ x: 186, y: 52, r: -40 }, { x: 210, y: 52, r: 35 }, { x: 198, y: 28, r: 60 }];
-  return (
-    <>
-      {cans.map((c, i) => (
-        <Mover key={i} p={p} x={[[0.64, 0.82], [c.x, c.x + c.r / 3]]} y={[[0.64, 0.82], [c.y, c.y + 44]]} rotate={[[0.64, 0.82], [0, c.r * 2]]} opacity={[[0, 0.8, 0.9], [1, 1, 0]]} size={{ w: 18, h: 24 }}>
-          <View style={{ flex: 1, borderRadius: 3, backgroundColor: '#B9C0C7', borderWidth: 2, borderColor: '#7D858C' }} />
-        </Mover>
-      ))}
-      {[0.25, 0.42, 0.59, 0.76].map((f, i) => (
-        <Mover key={i} p={p} x={92 + (198 - 92) * f} y={126 + (40 - 126) * f} size={{ w: 6, h: 6 }} opacity={[[0.22, 0.32, 0.48, 0.52], [0, 0.8, 0.8, 0]]}>
-          <View style={{ flex: 1, borderRadius: 3, backgroundColor: colors.g100 }} />
-        </Mover>
-      ))}
-      <Mover p={p} x={ball} y={ballY} size={{ w: 26, h: 26 }} scale={[[0.5, 0.64], [1, 0.6]]} opacity={[[0, 0.64, 0.72], [1, 1, 0]]}>{img(ICONS.ball, 26)}</Mover>
-      <Mover p={p} x={72} y={148} size={{ w: 44, h: 44 }} scale={[[0.2, 0.46], [2, 1]]} opacity={[[0.19, 0.2, 0.46, 0.5], [0, 1, 1, 0]]}>
-        <View style={{ flex: 1, borderRadius: 20, borderWidth: 2.5, borderColor: colors.l600 }} />
-      </Mover>
-      <Hand p={p} x={[[0, 0.16, 0.18, 0.46, 0.56], [130, 92, 92, 72, 60]]} y={[[0, 0.16, 0.18, 0.46, 0.56], [170, 126, 126, 148, 168]]} opacity={[[0, 0.08, 0.16, 0.48, 0.56], [0, 0, 1, 1, 0]]} />
-    </>
-  );
-}
-
 // Duvar pası: the ring closes on a foot, tap that side.
 function PasDemo() {
   const p = useLoop(2800);
@@ -190,31 +163,6 @@ function MerdivenDemo() {
   );
 }
 
-// Omuz oku: Kerem leans one way and the ring closes on that side; tap it.
-function OmuzDemo() {
-  const p = useLoop(3000);
-  const L = { x: 56, y: 136 }, R = { x: 224, y: 136 };
-  return (
-    <>
-      <Spot x={L.x} y={L.y} />
-      <Spot x={R.x} y={R.y} />
-      <Mover p={p} x={[[0, 0.1, 0.3, 0.45, 0.55, 0.6, 0.8, 0.95, 1], [140, 140, 156, 156, 140, 140, 124, 124, 140]]} y={78} rotate={[[0, 0.1, 0.3, 0.45, 0.55, 0.6, 0.8, 0.95, 1], [0, 0, 14, 14, 0, 0, -14, -14, 0]]} size={{ w: 96, h: 128 }}>
-        {img(KEREM, 96, 128)}
-      </Mover>
-      <Closing p={p} x={R.x} y={R.y} from={0.1} to={0.32} />
-      <Closing p={p} x={L.x} y={L.y} from={0.6} to={0.82} />
-      <Ripple p={p} x={R.x} y={R.y} at={0.32} />
-      <Ripple p={p} x={L.x} y={L.y} at={0.82} />
-      <Hand
-        p={p}
-        x={[[0, 0.1, 0.45, 0.6, 0.95, 1], [L.x, R.x, R.x, L.x, L.x, L.x]]}
-        y={[[0, 0.28, 0.32, 0.37, 0.78, 0.82, 0.87, 1], [158, 158, R.y, 158, 158, L.y, 158, 158]]}
-      />
-    </>
-  );
-}
-
-/** The match's timing ring as 12 dots around a button: they light one by one, white in the sweet zone. */
 function RingDots({ p, x, y, from, step, lit }: { p: SharedValue<number>; x: number; y: number; from: number; step: number; lit: number }) {
   return (
     <>
@@ -341,7 +289,8 @@ function MacSavunmaDemo() {
 }
 
 const DEMOS: Record<HowToKind, () => ReactNode> = {
-  sut: TenekeDemo, pas: PasDemo, hiz: KosDemo, fizik: MerdivenDemo, omuz: OmuzDemo, mSwipeShot: MacSutDemo, mSwipePass: MacPasDemo, mSwipeSlide: MacSavunmaDemo,
+  // Hedef şut and omuz oku are played with the match's strokes, so they show the match's demos.
+  sut: MacSutDemo, pas: PasDemo, hiz: KosDemo, fizik: MerdivenDemo, omuz: MacSavunmaDemo, mSwipeShot: MacSutDemo, mSwipePass: MacPasDemo, mSwipeSlide: MacSavunmaDemo,
 };
 
 /** The game's two or three steps as numbered chips (the demo card and the countdown show them). */

@@ -1,137 +1,116 @@
-import { OMUZ_REACH, OMUZ_REPS, omuzReps, pasGoodWindow, pasJudge, type Tap } from '@streetborn/economy';
-import { Image } from 'expo-image';
+import { OMUZ_REPS, OMUZ_SPEED_X10, omuzJudge, omuzReps, type OmuzSlide } from '@streetborn/economy';
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Pressable, View } from 'react-native';
-import Svg, { Circle, Rect } from 'react-native-svg';
+import { View } from 'react-native';
 
 import { sfx } from '../../audio/audio.ts';
 import { t } from '../../i18n/index.ts';
+import type { MatchScene, SceneSwipe } from '../../match3d/scene.d.ts';
 import { colors } from '../../theme.ts';
 import { buzz, T } from '../kit.tsx';
-import { ICONS } from '../sade.tsx';
-import { Flash, PRESS_AT_ONCE, useGameClock, type DrillGameHandle, type DrillGameProps } from './common.tsx';
+import { Pop } from '../motion.tsx';
+import type { DrillGameHandle, DrillGameProps } from './common.tsx';
+import { Saha3D, type PitchEvents } from './Saha3D.tsx';
 
-// Omuz oku (defense): Kerem comes at you five times and drops a shoulder to the
-// side he is going. Tap that side as the ring closes. Only the first tap near a
-// rep counts (the server scores it the same way); a rep left alone is lost.
+// Omuz oku (defense) on the 3D training pitch: Kerem runs at the player with the ball five
+// times and drops a shoulder; slide to that side as he arrives. It is the match's defense
+// moment, judged the same way (omuz* in packages/economy): the side, and how close to the
+// ring's sweet spot the slide began.
 
-const KEREM = require('../../../assets/meshy/hero-street-red.webp');
-const BALL = 26;
-/** Kerem starts leaning and the ring starts closing this long before the rep. */
-const RING_MS = 800;
-
-export const Omuz = forwardRef<DrillGameHandle, DrillGameProps>(function Omuz({ seed, tier, running, onScore, onDone }, ref) {
+export const Omuz = forwardRef<DrillGameHandle, DrillGameProps>(function Omuz({ seed, tier, running, onScore, onDone, onFail }, ref) {
   const reps = useMemo(() => omuzReps(seed, tier), [seed, tier]);
-  const good = pasGoodWindow(tier);
-  const { now, at } = useGameClock(running);
-  const [size, setSize] = useState({ w: 0, h: 0 });
-  const [idx, setIdx] = useState(0);
-  const [flash, setFlash] = useState<{ text: string; side: 0 | 1; color: string } | null>(null);
-  const taps = useRef<Tap[]>([]);
-  // Taps can come faster than renders: the logic reads these.
-  const live = useRef({ idx: 0, score: 0, over: false });
+  const slides = useRef<OmuzSlide[]>([]);
+  const score = useRef(0);
+  const scene = useRef<MatchScene | null>(null);
+  const [ready, setReady] = useState(false);
+  const t0 = useRef<number | null>(null);
+  const done = useRef(false);
+  const [rep, setRep] = useState(0);
+  const [ring, setRing] = useState(0);
+  const [live, setLive] = useState(false);
+  const [flash, setFlash] = useState<{ text: string; good: boolean; id: number } | null>(null);
 
-  useImperativeHandle(ref, () => ({ inputs: () => taps.current }), []);
+  useImperativeHandle(ref, () => ({ inputs: () => slides.current }), []);
 
-  const next = (i: number) => {
-    live.current.idx = i + 1;
-    setIdx(i + 1);
-    if (i + 1 < reps.length) return;
-    live.current.over = true;
-    sfx('unlock');
-    setTimeout(() => onDone(taps.current), 900);
+  const now = () => {
+    const last = slides.current[slides.current.length - 1]?.t ?? 0;
+    return Math.max(last, t0.current === null ? 0 : Date.now() - t0.current);
+  };
+  const next = () => {
+    const sc = scene.current, i = slides.current.length;
+    if (!sc || done.current) return;
+    if (i >= OMUZ_REPS) { done.current = true; onDone(slides.current); return; }
+    t0.current ??= Date.now();
+    setRep(i);
+    sc.start({ kind: 'defense', attackSide: reps[i]!.s ? 'right' : 'left', swipe: true, skip: 'survived', drill: { speed: OMUZ_SPEED_X10[tier] / 10 } });
   };
 
-  // A rep left alone is lost.
-  useEffect(() => {
-    const { idx: i, over } = live.current;
-    if (!running || over || i >= reps.length || now <= reps[i]!.t + OMUZ_REACH) return;
-    setFlash({ text: t('talim.miss'), side: reps[i]!.s, color: colors.bad });
-    sfx('dribble_past');
-    next(i);
-  }, [now]);
-
-  const press = (s: 0 | 1) => {
-    const { idx: i, score, over } = live.current;
-    if (!running || over || i >= reps.length) return;
-    const tap: Tap = { t: at(), s };
-    const rep = reps[i]!;
-    // Too early to be an answer: ignored, like on the server.
-    if (Math.abs(tap.t - rep.t) > OMUZ_REACH) return;
-    taps.current.push(tap);
-    const j = pasJudge(rep, tap, tier);
-    if (j === 'miss') {
-      setFlash({ text: t('talim.miss'), side: s, color: colors.bad });
+  const events = useRef<PitchEvents>({});
+  events.current = {
+    phase: (p) => setLive(p === 'defend'),
+    ring: setRing,
+    swipe: (s: SceneSwipe) => {
+      const sc = scene.current, i = slides.current.length;
+      if (s.kind !== 'side' || !sc || done.current || i >= OMUZ_REPS) return;
+      const slide: OmuzSlide = { t: now(), s: s.side === 'right' ? 1 : 0, q: Math.max(0, Math.min(1000, Math.round(s.timing))) };
+      const j = omuzJudge(reps[i]!, slide, tier);
+      slides.current.push(slide);
+      score.current += j === 'perfect' ? 2 : j === 'good' ? 1 : 0;
+      onScore(score.current);
+      sc.tackle(slide.s ? 1 : -1, slide.q, j === 'miss' ? 'survived' : 'stopped');
+      const wrong = slide.s !== reps[i]!.s;
+      sfx(j === 'miss' ? 'dribble_past' : j === 'perfect' ? 'unlock' : 'ball_steal');
+      if (j !== 'miss') buzz(j === 'perfect' ? 'medium' : 'light');
+      setFlash({
+        text: j === 'perfect' ? t('talim.perfect') : j === 'good' ? t('talim.good') : wrong ? t('talim.wrongSide') : slide.q < 750 ? t('talim.early') : t('talim.lateSlide'),
+        good: j !== 'miss', id: Date.now(),
+      });
+    },
+    // He went past without a slide: the run still counts, as a miss.
+    skipped: () => {
+      if (done.current || slides.current.length >= OMUZ_REPS) return;
+      slides.current.push({ t: now(), s: 0, q: 0 });
       sfx('dribble_past');
-      buzz('medium');
-    } else {
-      live.current.score = score + (j === 'perfect' ? 2 : 1);
-      onScore(live.current.score);
-      setFlash({ text: t(j === 'perfect' ? 'talim.perfect' : 'talim.good'), side: s, color: j === 'perfect' ? colors.l600 : colors.g100 });
-      sfx('ball_steal', j === 'perfect' ? 1 : 0.8);
-      if (j === 'perfect') buzz('light');
-    }
-    next(i);
+      setFlash({ text: t('talim.lateSlide'), good: false, id: Date.now() });
+    },
+    done: next,
   };
 
-  const ready = size.w > 0;
-  const rep = reps[idx];
-  const left = rep ? rep.t - now : 0;
-  const ring = rep && running && left < RING_MS ? Math.max(0, left) / RING_MS : null;
-  // Kerem leans into the side as the ring closes.
-  const lean = rep && ring !== null ? (rep.s ? 1 : -1) * (1 - ring) : 0;
-  const markY = size.h - 120;
-  const mark = (s: 0 | 1) => size.w * (s ? 0.78 : 0.22);
-  const kw = Math.min(240, size.w * 0.56);
+  useEffect(() => { if (running && ready && t0.current === null) next(); }, [running, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!flash) return; const id = setTimeout(() => setFlash(null), 900); return () => clearTimeout(id); }, [flash]);
 
+  // The ring as a track: the lime stretch is when to slide, the dot is how close he is.
+  const at = Math.min(1, ring / 0.9);
   return (
-    <View style={{ flex: 1 }} onLayout={e => setSize({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
-      {ready && (
-        <>
-          <Svg width={size.w} height={size.h} style={{ position: 'absolute' }}>
-            <Rect x={0} y={0} width={size.w} height={size.h} fill="#161616" />
-            <Rect x={size.w / 2 - 1} y={0} width={2} height={size.h} fill="#222" />
-            {([0, 1] as const).map(s => {
-              const on = rep?.s === s && ring !== null;
-              return <Circle key={s} cx={mark(s)} cy={markY} r={34} fill={on ? 'rgba(207,253,92,.10)' : 'rgba(255,255,255,.05)'} stroke={on ? colors.l700 : colors.line} strokeWidth={2} />;
-            })}
-            {ring !== null && rep && (
-              <Circle
-                cx={mark(rep.s)} cy={markY} r={34 + ring * 60}
-                stroke={Math.abs(rep.t - now) <= good ? colors.l600 : colors.g100} strokeWidth={3} fill="none" opacity={0.4 + 0.6 * (1 - ring)}
-              />
-            )}
-          </Svg>
-
-          <View
-            pointerEvents="none"
-            style={{
-              position: 'absolute', left: size.w / 2 - kw / 2, top: markY - 40 - kw * 1.3, width: kw, height: kw * 1.3,
-              transform: [{ translateX: lean * 40 }, { rotate: `${lean * 12}deg` }],
-            }}
-          >
-            <Image source={KEREM} style={{ width: '100%', height: '100%' }} contentFit="contain" />
+    <View
+      style={{ flex: 1, overflow: 'hidden' }}
+      accessible accessibilityLabel={`${t('drill.omuz.name')}. ${t('talim.rule.omuz')}`}
+    >
+      <Saha3D events={events} onScene={(s) => { scene.current = s; setReady(true); }} onFail={(e) => onFail?.(e)} />
+      <View pointerEvents="none" style={{ position: 'absolute', top: 12, left: 16, flexDirection: 'row', gap: 4, backgroundColor: 'rgba(13,13,13,.55)', borderRadius: 12, paddingVertical: 6, paddingHorizontal: 8 }}>
+        {Array.from({ length: OMUZ_REPS }, (_, i) => (
+          <View key={i} style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: i >= rep ? colors.g100 : 'rgba(255,255,255,.2)' }} />
+        ))}
+      </View>
+      {flash && (
+        <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: '28%', alignItems: 'center' }}>
+          <Pop key={flash.id}>
+            <T w={700} size={28} color={flash.good ? colors.l600 : colors.bad} accessibilityLiveRegion="polite" style={{ textShadowColor: 'rgba(0,0,0,.7)', textShadowRadius: 10 }}>{flash.text}</T>
+          </Pop>
+        </View>
+      )}
+      {running && ready && live && (
+        <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, bottom: 20, alignItems: 'center', gap: 8 }}>
+          {rep === 0 && (
+            <View style={{ backgroundColor: 'rgba(13,13,13,.7)', borderRadius: 999, paddingVertical: 6, paddingHorizontal: 14 }}>
+              <T w={600} size={14}>{t('talim.hint.omuz')}</T>
+            </View>
+          )}
+          <View style={{ width: 200, height: 14, justifyContent: 'center' }}>
+            <View style={{ height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,.18)' }} />
+            <View style={{ position: 'absolute', left: `${(0.6 / 0.9) * 100}%`, width: `${(0.3 / 0.9) * 100}%`, height: 6, borderRadius: 3, backgroundColor: colors.l700 }} />
+            <View style={{ position: 'absolute', left: `${at * 100}%`, marginLeft: -7, width: 14, height: 14, borderRadius: 7, backgroundColor: ring >= 0.6 && ring <= 0.9 ? colors.l500 : colors.g100 }} />
           </View>
-          <View pointerEvents="none" style={{ position: 'absolute', left: size.w / 2 - BALL / 2 + lean * 60, top: markY - 40 - BALL, width: BALL, height: BALL }}>
-            <Image source={ICONS.ball} style={{ width: '100%', height: '100%' }} contentFit="contain" />
-          </View>
-
-          <View style={{ position: 'absolute', right: 12, top: 14 }}>
-            <T w={600} size={12} color={colors.g200}>{Math.min(idx, OMUZ_REPS)} / {OMUZ_REPS}</T>
-          </View>
-          {flash && <Flash text={flash.text} color={flash.color} x={mark(flash.side)} y={markY - 64} />}
-
-          <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, flexDirection: 'row' }}>
-            {([0, 1] as const).map(s => (
-              <Pressable
-                key={s} onPressIn={() => press(s)} {...PRESS_AT_ONCE} style={{ flex: 1, justifyContent: 'flex-end', alignItems: 'center', paddingBottom: 24 }}
-                accessibilityRole="button" accessibilityLabel={t(s ? 'talim.right' : 'talim.left')}
-              >
-                <T w={600} size={14} color={colors.g300}>{t(s ? 'talim.right' : 'talim.left')}</T>
-              </Pressable>
-            ))}
-          </View>
-        </>
+        </View>
       )}
     </View>
   );

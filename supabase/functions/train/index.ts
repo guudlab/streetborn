@@ -1,5 +1,6 @@
 // Training. A drill is one of Burak abi's mini games, played as a session: `start`
-// spends the day's free drill (then 1 energy) and hands out a seed, `finish` sends
+// spends the day's free drill (then 1 energy) and hands out a seed (`practice: true`
+// spends nothing and pays nothing: serbest antrenman, for the record only), `finish` sends
 // the raw inputs, which are scored here with the same code the app ran. Stars pay
 // the grades' AP and XP, and boots with talim left add AP to a 3-star drill. A
 // `private` session costs coin by the stat's value. AP, stat points, XP and every
@@ -14,6 +15,7 @@ import {
   drillScore,
   drillStars,
   drillTier,
+  starScores,
   keremRecord,
   lastInputAt,
   levelForXp,
@@ -51,13 +53,13 @@ Deno.serve(handle(async (req) => {
 
   if (action === 'finish') return json(await finish(playerId, body, config));
   const stat = body.stat as DrillName;
-  if (action === 'start' && DRILL_NAMES.includes(stat)) return json(await start(playerId, stat, config));
+  if (action === 'start' && DRILL_NAMES.includes(stat)) return json(await start(playerId, stat, body.practice === true, config));
   if (action === 'private' && STAT_NAMES.includes(stat as StatName)) return json(await privateSession(playerId, stat as StatName, config));
   if (!DRILL_NAMES.includes(stat)) throw new HttpError(400, 'bad_stat');
   throw new HttpError(400, 'bad_action');
 }));
 
-async function start(playerId: string, stat: DrillName, config: EconomyConfig) {
+async function start(playerId: string, stat: DrillName, practice: boolean, config: EconomyConfig) {
   const tc = config.training;
   const day = await todayIstanbul();
   const defense = stat === 'defense';
@@ -75,9 +77,10 @@ async function start(playerId: string, stat: DrillName, config: EconomyConfig) {
 
   const tier = defense ? defenseTier(player.level) : drillTier((stats as unknown as Record<string, number>)[stat]!, tc);
   const freeLimit = tc.freeDrillsPerDay + (streak ? 1 : 0);
-  const isFree = (free ?? []).length < freeLimit;
+  const isFree = !practice && (free ?? []).length < freeLimit;
+  const kind = practice ? 'practice' : isFree ? 'free' : 'energy';
   let energy = { energy: wallet.energy, updatedAt: Date.parse(wallet.energy_updated_at) };
-  if (!isFree) {
+  if (kind === 'energy') {
     const spent = spendEnergy(energy, tc.drillEnergyCost, Date.now(), config);
     if (!spent) throw new HttpError(409, 'no_energy');
     energy = spent;
@@ -85,7 +88,7 @@ async function start(playerId: string, stat: DrillName, config: EconomyConfig) {
 
   const seed = randomSeed();
   const { data: session, error } = await admin.rpc('start_drill', {
-    p_player: playerId, p_stat: stat, p_kind: isFree ? 'free' : 'energy', p_limit: isFree ? freeLimit : null,
+    p_player: playerId, p_stat: stat, p_kind: kind, p_limit: isFree ? freeLimit : null,
     p_seed: seed, p_tier: tier,
     p_expected_version: wallet.version, p_energy: energy.energy, p_energy_updated_at: new Date(energy.updatedAt).toISOString(),
   });
@@ -94,11 +97,11 @@ async function start(playerId: string, stat: DrillName, config: EconomyConfig) {
   return {
     session: Number(session), seed, tier,
     /** Scores for 1, 2 and 3 stars (live config, so the app shows the server's numbers). */
-    stars: tc.drillStars[stat],
+    stars: starScores(stat, tc),
     record: record?.best ?? null,
     kerem: keremRecord(stat, player.level, tc),
-    kind: isFree ? 'free' : 'energy',
-    energy: isFree ? null : energy,
+    kind,
+    energy: kind === 'energy' ? energy : null,
   };
 }
 
@@ -107,7 +110,7 @@ async function finish(playerId: string, body: Record<string, unknown>, config: E
   const id = body.session;
   if (!Number.isSafeInteger(id) || (id as number) <= 0) throw new HttpError(400, 'bad_session');
   const { data: s, error: sessionError } = await admin
-    .from('training_log').select('day, stat, seed, tier, created_at, finished_at').eq('id', id).eq('player_id', playerId).maybeSingle();
+    .from('training_log').select('day, kind, stat, seed, tier, created_at, finished_at').eq('id', id).eq('player_id', playerId).maybeSingle();
   if (sessionError) throw sessionError;
   if (!s || s.seed === null) throw new HttpError(404, 'no_session');
   if (s.finished_at) throw new HttpError(409, 'finished');
@@ -116,6 +119,8 @@ async function finish(playerId: string, body: Record<string, unknown>, config: E
 
   const stat = s.stat as DrillName;
   const defense = stat === 'defense';
+  // Serbest antrenman: scored like any drill, paid nothing.
+  const practice = s.kind === 'practice';
   const inputs = parseDrillInputs(stat, body.inputs);
   // Inputs that claim more time than the session has existed were not played.
   if (!inputs || lastInputAt(inputs) > elapsed + CLOCK_SLACK_MS) throw new HttpError(400, 'bad_inputs');
@@ -126,7 +131,7 @@ async function finish(playerId: string, body: Record<string, unknown>, config: E
     admin.from('players').select('xp, level').eq('id', playerId).single(),
     admin.from('wallets').select('coin').eq('player_id', playerId).single(),
     // The pair in use: the worn one first, then the one closest to wearing out.
-    defense ? { data: [], error: null } : admin.from('inventory').select('item_id, uses_left').eq('player_id', playerId)
+    defense || practice ? { data: [], error: null } : admin.from('inventory').select('item_id, uses_left').eq('player_id', playerId)
       .in('item_id', tc.boots.map((b) => b.id)).gt('uses_left', 0)
       .order('equipped', { ascending: false }).order('uses_left', { ascending: true }).limit(1),
   ]);
@@ -138,7 +143,7 @@ async function finish(playerId: string, body: Record<string, unknown>, config: E
   const score = drillScore(stat, Number(s.seed), s.tier as Tier, inputs);
   const stars = drillStars(stat, score, tc);
   const grade = starsGrade(stars);
-  const gain = defense ? { ap: 0, xp: drillGain(grade, tc).xp } : drillGain(grade, tc);
+  const gain = practice ? { ap: 0, xp: 0 } : defense ? { ap: 0, xp: drillGain(grade, tc).xp } : drillGain(grade, tc);
   const bootAp = boot && grade === 'perfect' ? tc.bootPerfectAp : 0;
   const xpAfter = Number(player.xp) + gain.xp;
   const level = Math.max(player.level, levelForXp(xpAfter, config));
@@ -146,14 +151,15 @@ async function finish(playerId: string, body: Record<string, unknown>, config: E
   const after = defense ? null : applyAp(value!, ap!, gain.ap + bootAp, level, config);
   // 3 stars on the drill of the day: at a club the coach adds trust, up to just below promotion.
   let trustCap: number | null = null;
-  if (stars === 3 && stat === dailyDrill(s.day)) {
+  if (!practice && stars === 3 && stat === dailyDrill(s.day)) {
     const { data: contract, error: contractError } = await admin.from('contracts').select('active').eq('player_id', playerId).maybeSingle();
     if (contractError) throw contractError;
     if (contract?.active) trustCap = config.career.trustPromoteMin - 1;
   }
 
   const { data: record, error } = await admin.rpc('finish_drill', {
-    p_player: playerId, p_session: id, p_score: score, p_stars: stars, p_grade: grade,
+    // No stars in the log for practice: the day's stars and the match preparation read them.
+    p_player: playerId, p_session: id, p_score: score, p_stars: practice ? null : stars, p_grade: practice ? null : grade,
     p_expected_stat: value, p_expected_ap: ap, p_stat_after: after?.stat ?? null, p_ap_after: after?.ap ?? null,
     p_ap: gain.ap + bootAp, p_xp: gain.xp, p_level: level,
     p_boot: boot?.item_id ?? null, p_boot_uses: boot?.uses_left ?? null, p_boot_ap: bootAp, p_trust_cap: trustCap,
@@ -162,7 +168,7 @@ async function finish(playerId: string, body: Record<string, unknown>, config: E
   const r = record as { best: number; previous: number | null; trust: number };
 
   return {
-    score, stars, grade, ap: gain.ap + bootAp, bootAp, xp: gain.xp, coin: 0,
+    score, stars, grade, practice, ap: gain.ap + bootAp, bootAp, xp: gain.xp, coin: 0,
     stat: after ? { name: stat, before: value, after: after.stat, ap: after.ap } : null,
     player: { xp: xpAfter, level, coin: Number(wallet.coin) },
     record: { best: r.best, previous: r.previous },

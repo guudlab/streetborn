@@ -23,59 +23,93 @@ import {
   pasBeats,
   pasJudge,
   pasScore,
-  powerError,
   starsGrade,
-  tenekeLayout,
-  tenekeScore,
-  tenekeShoot,
-  tenekeStart,
   type Move,
   type Tap,
-  type TenekeShot,
+  hedefOver,
+  hedefScore,
+  hedefShoot,
+  hedefStart,
+  hedefX,
+  omuzJudge,
+  type HedefShot,
+  type HedefState,
 } from './index.ts';
 
 const tc = DEFAULT_CONFIG.training;
 
-describe('teneke devirme', () => {
-  const L = tenekeLayout(42, 0);
-  const at = (i: number, p = 750, t = 0): TenekeShot => ({ x: L.cans[i]!.x, y: L.cans[i]!.y + 100, p, t });
+describe('hedef şut', () => {
+  const start = hedefStart(42, 0);
+  /** A clean shot at target i of a state. */
+  const at = (st: HedefState, i: number, t: number, p = 750): HedefShot => ({ x: hedefX(st.targets[i]!, t), y: st.targets[i]!.y, p, t });
+  /** Plays shots chosen from the live state; returns every hit and the last state. */
+  const play = (pick: (st: HedefState, n: number) => HedefShot, tier: 0 | 1 | 2 = 0) => {
+    let st = hedefStart(42, tier); const shots: HedefShot[] = [], hits = [];
+    for (let n = 0; !hedefOver(st); n++) { const shot = pick(st, n); shots.push(shot); const r = hedefShoot(42, tier, st, shot); st = r.state; hits.push(r.hit); }
+    return { st, shots, hits };
+  };
 
-  it('builds the same pyramid from the same seed', () => {
-    expect(tenekeLayout(42, 0)).toEqual(L);
-    expect(tenekeLayout(43, 0)).not.toEqual(L);
-    expect(L.cans).toHaveLength(6);
-    expect(L.cans[5]!.y).toBe(650);
-    expect(tenekeLayout(42, 2).cans[0]!.w).toBeLessThan(L.cans[0]!.w);
+  it('hangs the same two targets for the same seed, in different cells', () => {
+    expect(hedefStart(42, 0)).toEqual(start);
+    expect(hedefStart(43, 0)).not.toEqual(start);
+    expect(start.targets).toHaveLength(2);
+    expect(start.targets[0]!.cell).not.toBe(start.targets[1]!.cell);
+    expect(hedefStart(42, 2).targets[0]!.r).toBeLessThan(start.targets[0]!.r);
   });
 
-  it('brings down everything a hit can held up', () => {
-    const r = tenekeShoot(L, tenekeStart(), at(1), 0);
-    expect(r.hit.hit).toBe(1);
-    expect(r.hit.fell.sort()).toEqual([1, 3, 4, 5]);
-    expect(r.state.balls).toBe(3);
-    // Three perfect shots clear the pyramid.
-    expect(tenekeScore(42, 0, [at(1), at(0, 750, 1), at(2, 750, 2)])).toBe(6);
-    // The top can alone takes only itself.
-    expect(tenekeShoot(L, tenekeStart(), at(5), 0).hit.fell).toEqual([5]);
+  it('multiplies hits in a row up to ×4 and turns new targets gold from the third', () => {
+    const { st, shots, hits } = play((s, n) => at(s, 0, 1000 * (n + 1)));
+    expect(hits.slice(0, 4).map(h => h.points)).toEqual([1, 2, 3, 4]);
+    expect(hits.every(h => h.hit === 0)).toBe(true);
+    // Always the older target: the first gold one (hung after hit 3) is reached on ball 5.
+    expect(hits.map(h => h.gold)).toEqual([false, false, false, false, true, true, true, true, true, true]);
+    expect(st.score).toBe(1 + 2 + 3 + 4 + 6 * 8);
+    expect(hedefScore(42, 0, shots)).toBe(st.score);
+    expect(hedefScore(42, 0, [...shots, shots[0]!])).toBe(st.score);
   });
 
-  it('sends late stops high and early ones low', () => {
-    expect(powerError(750, 0)).toBe(0);
-    expect(powerError(810, 0)).toBe(0);
-    expect(powerError(900, 0)).toBe(200);
-    expect(powerError(1000, 0)).toBe(200 + Math.trunc((100 * 450) / 300));
-    expect(powerError(900, 2)).toBe(260);
-    const high = tenekeShoot(L, tenekeStart(), at(1, 1000), 0).hit;
-    const low = tenekeShoot(L, tenekeStart(), at(1, 500), 0).hit;
-    expect(high.hy).toBeGreaterThan(350);
-    expect(low.hy).toBeLessThan(350);
+  it('never hangs the new target in the cell that was just hit or one that is taken', () => {
+    let st = start;
+    for (let n = 0; n < 10; n++) {
+      const cell = st.targets[0]!.cell, other = st.targets[1]!.cell;
+      st = hedefShoot(42, 0, st, at(st, 0, 500 * (n + 1))).state;
+      expect(st.targets[1]!.cell).not.toBe(cell);
+      expect(st.targets[1]!.cell).not.toBe(other);
+    }
   });
 
-  it('loses the next ball too when the teyze\'s window breaks', () => {
-    const r = tenekeShoot(L, tenekeStart(), { x: 0, y: 1300, p: 750, t: 0 }, 0);
-    expect(r.hit).toMatchObject({ hit: null, window: true });
-    expect(r.state.balls).toBe(2);
-    expect(tenekeScore(42, 0, [{ x: 0, y: 1300, p: 750, t: 0 }, { x: 0, y: 1300, p: 750, t: 1 }, at(1, 750, 2)])).toBe(0);
+  it('ends the combo and the gold on a miss', () => {
+    let st = start;
+    for (let n = 0; n < 3; n++) st = hedefShoot(42, 0, st, at(st, 0, 1000 * (n + 1))).state;
+    expect(st.combo).toBe(3);
+    expect(st.targets.some(tg => tg.gold)).toBe(true);
+    const miss = hedefShoot(42, 0, st, { x: 0, y: 0, p: 750, t: 9000 });
+    expect(miss.hit).toMatchObject({ hit: null, points: 0, outcome: 'goal' });
+    expect(miss.state.combo).toBe(0);
+    expect(miss.state.targets.some(tg => tg.gold)).toBe(false);
+    expect(hedefShoot(42, 0, miss.state, at(miss.state, 0, 9500)).hit.points).toBe(1);
+  });
+
+  it('sends a hard stroke over the bar and drops a soft one short', () => {
+    const top = { ...start, targets: [{ ...start.targets[0]!, y: 800, x: 0, amp: 0 }, start.targets[1]!] };
+    expect(hedefShoot(42, 0, top, { x: 0, y: 800, p: 1000, t: 1 }).hit).toMatchObject({ outcome: 'over', hit: null, power: 'off' });
+    expect(hedefShoot(42, 0, top, { x: 0, y: 800, p: 300, t: 1 }).hit).toMatchObject({ outcome: 'goal', hit: null, y: 350 });
+    expect(hedefShoot(42, 0, top, { x: 0, y: 800, p: 800, t: 1 }).hit).toMatchObject({ hit: 0, power: 'perfect' });
+    expect(hedefShoot(42, 0, top, { x: 0, y: 800, p: 880, t: 1 }).hit).toMatchObject({ hit: 0, power: 'timed' });
+  });
+
+  it('makes late targets smaller and lets them swing, sooner at a higher tier', () => {
+    const late = play((s, n) => at(s, 0, 1000 * (n + 1))).st;
+    expect(late.targets.every(tg => tg.r < start.targets[0]!.r && tg.amp > 0)).toBe(true);
+    const tg = late.targets[0]!;
+    const xs = [0, 400, 800, 1300, 2000].map(t => hedefX(tg, t));
+    expect(new Set(xs).size).toBeGreaterThan(1);
+    expect(xs.every(x => Math.abs(x - tg.x) <= tg.amp)).toBe(true);
+    expect(hedefX(tg, 0)).toBe(hedefX(tg, 2600));
+    // A shot at where the target hung a moment ago misses it.
+    const st = late.targets[0]!.amp ? late : start;
+    expect(hedefStart(42, 2).targets.every(x => x.amp === 0)).toBe(true);
+    expect(st.targets[0]!.amp).toBeGreaterThan(0);
   });
 });
 
@@ -182,16 +216,20 @@ describe('merdiven', () => {
 describe('omuz oku', () => {
   const reps = omuzReps(5, 0);
 
-  it('scores 2 a read, judges only the first tap near each rep and goes on after a miss', () => {
-    expect(omuzScore(5, 0, reps.map(r => ({ t: r.t, s: r.s })))).toBe(10);
-    const wrongFirst = reps.flatMap(r => [{ t: r.t - 10, s: (1 - r.s) as 0 | 1 }, { t: r.t, s: r.s }]);
-    expect(omuzScore(5, 0, wrongFirst)).toBe(0);
-    expect(omuzScore(5, 0, reps.slice(1).map(r => ({ t: r.t, s: r.s })))).toBe(8);
+  it('scores 2 for a perfect read, 1 for a good one, and goes on after a miss', () => {
+    expect(omuzScore(5, 0, reps.map(r => ({ t: r.t, s: r.s, q: 750 })))).toBe(10);
+    expect(omuzScore(5, 0, reps.map(r => ({ t: r.t, s: r.s, q: 880 })))).toBe(5);
+    const wrongFirst = reps.map((r, i) => ({ t: r.t, s: (i === 0 ? 1 - r.s : r.s) as 0 | 1, q: 750 }));
+    expect(omuzScore(5, 0, wrongFirst)).toBe(8);
+    // A run that was never answered is sent as q 0; runs that were not played are missing.
+    expect(omuzScore(5, 0, [{ t: 1, s: reps[0]!.s, q: 0 }, { t: 2, s: reps[1]!.s, q: 750 }])).toBe(2);
   });
 
-  it('gives nothing for mashing early', () => {
-    const mash = Array.from({ length: 40 }, (_, i) => ({ t: i * 400, s: (i % 2) as 0 | 1 }));
-    expect(omuzScore(5, 0, mash)).toBeLessThan(4);
+  it('narrows the window at a higher tier', () => {
+    const rep = reps[0]!;
+    expect(omuzJudge(rep, { t: 1, s: rep.s, q: 890 }, 0)).toBe('good');
+    expect(omuzJudge(rep, { t: 1, s: rep.s, q: 890 }, 2)).toBe('miss');
+    expect(omuzJudge(rep, undefined, 0)).toBe('miss');
   });
 });
 
@@ -199,7 +237,11 @@ describe('drill inputs and stars', () => {
   it('accepts only well-formed inputs in time order', () => {
     expect(parseDrillInputs('shooting', [{ x: 0, y: 300, p: 750, t: 1000 }])).toEqual([{ x: 0, y: 300, p: 750, t: 1000 }]);
     expect(parseDrillInputs('shooting', [{ x: 0, y: 300, p: 750, t: 1000 }, { x: 0, y: 300, p: 750, t: 1000 }])).toBeNull();
-    expect(parseDrillInputs('shooting', Array.from({ length: 5 }, (_, t) => ({ x: 0, y: 0, p: 0, t })))).toBeNull();
+    expect(parseDrillInputs('shooting', Array.from({ length: 11 }, (_, t) => ({ x: 0, y: 0, p: 0, t })))).toBeNull();
+    expect(parseDrillInputs('shooting', [{ x: 0, y: 1001, p: 750, t: 1 }])).toBeNull();
+    expect(parseDrillInputs('defense', [{ t: 10, s: 1, q: 700 }])).toEqual([{ t: 10, s: 1, q: 700 }]);
+    expect(parseDrillInputs('defense', [{ t: 10, s: 1 }])).toBeNull();
+    expect(parseDrillInputs('defense', Array.from({ length: 6 }, (_, t) => ({ t, s: 0, q: 0 })))).toBeNull();
     expect(parseDrillInputs('passing', [{ t: 10, s: 1 }, { t: 5, s: 0 }])).toBeNull();
     expect(parseDrillInputs('passing', [{ t: 10, s: 2 }])).toBeNull();
     expect(parseDrillInputs('pace', [{ t: 10, d: 1 }, { t: 10, d: -1 }])).toEqual([{ t: 10, d: 1 }, { t: 10, d: -1 }]);
@@ -216,7 +258,8 @@ describe('drill inputs and stars', () => {
   });
 
   it('turns scores into stars and stars into the old grades', () => {
-    expect([0, 2, 4, 5, 6].map(s => drillStars('shooting', s, tc))).toEqual([0, 1, 2, 2, 3]);
+    expect([0, 6, 16, 27, 28].map(s => drillStars('shooting', s, tc))).toEqual([0, 1, 2, 2, 3]);
+    expect([0, 12, 18, 23, 24].map(s => drillStars('pace', s, tc))).toEqual([0, 1, 2, 2, 3]);
     expect([3, 2, 1, 0].map(starsGrade)).toEqual(['perfect', 'good', 'miss', 'miss']);
     expect([40, 59, 60, 79, 80, 99].map(v => drillTier(v, tc))).toEqual([0, 0, 1, 1, 2, 2]);
   });
@@ -228,7 +271,8 @@ describe('drill inputs and stars', () => {
   });
 
   it('gives usta badges from the best score, nothing before the first', () => {
-    expect([null, 3, 4, 5, 6].map(b => drillBadge('shooting', b, tc))).toEqual([0, 0, 1, 2, 3]);
+    expect([null, 33, 34, 44, 54].map(b => drillBadge('shooting', b, tc))).toEqual([0, 0, 1, 2, 3]);
+    expect([null, 17, 18, 22, 24].map(b => drillBadge('pace', b, tc))).toEqual([0, 0, 1, 2, 3]);
   });
 
   it('picks one drill a day, the same every call, all four over a month', () => {
