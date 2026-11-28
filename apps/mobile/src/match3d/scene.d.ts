@@ -8,7 +8,7 @@ export interface Gltf { scene: Group; animations: AnimationClip[] }
 
 export type ScenePhase =
   | 'menu' | 'intro' | 'aim' | 'runup' | 'kick' | 'flight' | 'resolved' | 'celebrate' | 'replay' | 'done'
-  | 'pass-intro' | 'pass' | 'passing' | 'defend-intro' | 'defend' | 'tackle';
+  | 'pass-intro' | 'pass' | 'passing' | 'defend-intro' | 'defend' | 'tackle' | 'drill';
 
 export type ShotGrade = 'perfect' | 'good' | 'over' | 'weak';
 export type DefenseGrade = 'perfect' | 'timed' | 'early' | 'late';
@@ -38,6 +38,27 @@ export interface SceneTarget { x: number; y: number; r: number; gold: boolean; a
  * `speed`: the forward's speed in a defense run, m/s.
  */
 export interface SceneDrill { targets?: SceneTarget[]; now?: number; fire?: boolean; speed?: number }
+
+/**
+ * The prop drills of the training pitch (duvar pası, slalom, merdiven). The drill component
+ * keeps the rules and the clock; the scene gets the script with `setup`, starts its own clock
+ * at `go` (`epoch`: Date.now() when the round began) and is then told what the player did.
+ */
+export type PropDrillCmd =
+  | { op: 'setup'; type: 'pas'; beats: { t: number; s: 0 | 1 }[] }
+  | { op: 'setup'; type: 'kos'; obstacles: { t: number; lanes: number[]; look: number }[]; /** ms: when the finish line arrives. */ end: number }
+  | { op: 'setup'; type: 'merdiven' }
+  | { op: 'go'; epoch: number }
+  /** Duvar pası: the pass was on the beat. */
+  | { op: 'kick'; s: 0 | 1; perfect: boolean }
+  /** Slalom: the lane he is in now (0 left .. 2 right); a bump into row `row` in that lane. */
+  | { op: 'lane'; lane: number }
+  | { op: 'bump'; row: number; lane: number }
+  /** Merdiven: a step with that foot; the same foot twice; out of breath for `ms`. */
+  | { op: 'step'; s: 0 | 1 }
+  | { op: 'stumble' }
+  | { op: 'gasp'; ms: number }
+  | { op: 'end'; won: boolean };
 
 export interface SceneMoment {
   /** A penalty is a shot from the spot with nobody but the keeper. */
@@ -106,6 +127,8 @@ export interface MatchScene {
   timing(): number;
   tackle(side: 1 | -1, timing: number, outcome: 'stopped' | 'conceded' | 'survived'): void;
   passTo(side: 'left' | 'right', outcome: 'assist' | 'lost'): void;
+  /** Training pitch only: the prop drills. */
+  drill(c: PropDrillCmd): void;
   setPaused(p: boolean): void;
   /** Resolves once every shader is compiled and the scene is drawing. */
   ready: Promise<void>;
@@ -113,6 +136,8 @@ export interface MatchScene {
   sim(sec: number): void;
   /** Test hook: where the ball and the drill's targets are on the screen, px. */
   drillPx(): { k: number; ball: { x: number; y: number }; targets: { x: number; y: number; gold: boolean }[] };
+  /** Test hook: where a prop drill is. */
+  propState(): { type: string; started: boolean; now: number; i: number; lane: number; steps: number; over: string | null } | null;
   /** Test hook: what the last frame drew. */
   stats(): { calls: number; triangles: number; programs: number; textures: number; geometries: number };
   dispose(): void;
