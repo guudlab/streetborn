@@ -11,8 +11,8 @@ import { create } from 'zustand';
 
 import {
   ApiError, blockPlayer, cheerMate, createMahalle as apiCreateMahalle, finishMatch as apiFinish, joinMahalleByCode, joinMahalleById, leaveMahalle as apiLeaveMahalle,
-  acceptOffer as apiAcceptOffer, buyItem as apiBuyItem, buyBoots as apiBuyBoots, buyLife as apiBuyLife, claimHalisaha as apiClaimHalisaha, careerStatus, equipItem, finishDrill as apiFinishDrill, loadShopToday, refillEnergy, loadTrainingToday, startDrill as apiStartDrill, trainPrivate, loadBlocked, loadCareer, loadMahalle, loadMahalleToday, loadProfile, reportPlayer, unblockPlayer, saveProfile, startMatch as apiStart, storedPlayerId, kariyerDurum, kariyerMasaj, kariyerSec, kariyerTelefon, deleteAccount as apiDeleteAccount, devTool as apiDevTool, type DevAction, ensureSession, syncPurchases,
-  type MahalleColor, type MahalleEmblem, type MahalleInfo, type MahalleToday, type MatchKind, type ServerStat, type TrainResponse, type Boots, type Profile, type ReportReason, type Career, type CatalogItem, type Choice, type GemGrant, type InjuryKind, type Kariyer, type OwnedItem,
+  acceptOffer as apiAcceptOffer, buyItem as apiBuyItem, buyBoots as apiBuyBoots, buyLife as apiBuyLife, claimHalisaha as apiClaimHalisaha, careerStatus, equipItem, finishDrill as apiFinishDrill, loadShopToday, refillEnergy, loadTrainingToday, startDrill as apiStartDrill, trainPrivate, loadBlocked, loadCareer, loadMahalle, loadMahalleToday, loadMeydanlar, loadProfile, reportPlayer, unblockPlayer, saveProfile, startMatch as apiStart, storedPlayerId, kariyerDurum, kariyerMasaj, kariyerSec, kariyerTelefon, deleteAccount as apiDeleteAccount, devTool as apiDevTool, type DevAction, ensureSession, syncPurchases,
+  type MahalleColor, type MahalleEmblem, type MahalleInfo, type MahalleToday, type Meydanlar, type MatchKind, type ServerStat, type TrainResponse, type Boots, type Profile, type ReportReason, type Career, type CatalogItem, type Choice, type GemGrant, type InjuryKind, type Kariyer, type OwnedItem,
 } from '../net/api.ts';
 import { loadAccount, signOutAll, type Account } from '../net/auth.ts';
 import { buyStoreProduct, iapAvailable, loadGemPrices, type IapResult } from '../net/iap';
@@ -131,6 +131,8 @@ interface GameState {
   mahalleReady: boolean;
   /** Today's mahalle match: live contributions and the last settled day. Null until loaded or without a mahalle. */
   mahalleToday: MahalleToday | null;
+  /** The mahalle's challenges from the map (opened and received). Null until loaded. */
+  meydanlar: Meydanlar | null;
   /** Ids of players this player blocked; their names and cheers are hidden. */
   blocked: string[];
   /** Club career from the server (online only). */
@@ -185,6 +187,7 @@ interface GameState {
   createCharacter(c: Character, nick: string): Promise<void>;
   refreshMahalle(): Promise<void>;
   refreshMahalleToday(): Promise<void>;
+  refreshMeydanlar(): Promise<void>;
   cheer(to: string, phrase: number): Promise<void>;
   report(to: string, reason: ReportReason): Promise<void>;
   setBlocked(to: string, blocked: boolean): Promise<void>;
@@ -193,7 +196,8 @@ interface GameState {
   leaveMahalle(): Promise<void>;
   setPendingInvite(code: string | null): void;
   syncEnergy(now?: number): void;
-  startMatch(kind?: MatchKind, offerId?: string): Promise<'ok' | 'no_energy' | 'already_played' | 'injured' | 'error'>;
+  /** `refId`: the trial offer of a trial match, the challenge of a meydan match. */
+  startMatch(kind?: MatchKind, refId?: string): Promise<'ok' | 'no_energy' | 'already_played' | 'injured' | 'error'>;
   refreshKariyer(): Promise<void>;
   /** The day's pre-match choice. */
   choose(choice: Choice): Promise<'ok' | 'already_chosen' | 'error'>;
@@ -386,6 +390,7 @@ export const useGame = create<GameState>()((set, get) => ({
   mahalle: null,
   mahalleReady: false,
   mahalleToday: null,
+  meydanlar: null,
   blocked: [],
   career: null,
   careerTried: false,
@@ -466,7 +471,7 @@ export const useGame = create<GameState>()((set, get) => ({
 
   async signedIn() {
     // Whatever was cached belonged to the session before; the server has the truth.
-    set({ mahalle: null, mahalleReady: false, mahalleToday: null, career: null, kariyer: null, careerTried: false, kariyerTried: false, account: null, owned: [], halisahaDays: 0, character: null, drillStars: {}, drillRecords: {}, boots: null, drill: null, trainStreak: false });
+    set({ mahalle: null, mahalleReady: false, mahalleToday: null, meydanlar: null, career: null, kariyer: null, careerTried: false, kariyerTried: false, account: null, owned: [], halisahaDays: 0, character: null, drillStars: {}, drillRecords: {}, boots: null, drill: null, trainStreak: false });
     await connect(true);
     await get().refreshMahalle();
     set({ auth: 'in' });
@@ -506,6 +511,15 @@ export const useGame = create<GameState>()((set, get) => ({
     } catch (e) {
       console.warn('Could not load the mahalle', e);
       set({ mahalleReady: true });
+    }
+  },
+
+  async refreshMeydanlar() {
+    if (get().mode !== 'online' || !get().mahalle) { set({ meydanlar: null }); return; }
+    try {
+      set({ meydanlar: await loadMeydanlar() });
+    } catch (e) {
+      console.warn('Could not load the challenges', e);
     }
   },
 
@@ -629,7 +643,7 @@ export const useGame = create<GameState>()((set, get) => ({
     useHints.getState().reset();
     set({
       auth: 'none', mode: 'online', offlineReason: null, name: 'Efe Yılmaz', character: null, tutorial: false,
-      mahalle: null, mahalleReady: false, mahalleToday: null, blocked: [], career: null, kariyer: null, careerTried: false, kariyerTried: false, account: null,
+      mahalle: null, mahalleReady: false, mahalleToday: null, meydanlar: null, blocked: [], career: null, kariyer: null, careerTried: false, kariyerTried: false, account: null,
       careerNews: null, kariyerNews: null, seasonSummary: null, pendingInvite: null, club: t('club.home'), level: 1, xp: 0, coins: 0, gems: 0,
       stats: { sut: 40, pas: 40, hiz: 40, fizik: 40 }, drillProgress: { sut: 0, pas: 0, hiz: 0, fizik: 0 }, form: [],
       drillStars: {}, drillRecords: {}, boots: null, drill: null, trainStreak: false,
@@ -668,7 +682,7 @@ export const useGame = create<GameState>()((set, get) => ({
 
   async leaveMahalle() {
     await apiLeaveMahalle();
-    set({ mahalle: null });
+    set({ mahalle: null, meydanlar: null });
     void AsyncStorage.removeItem(MAHALLE_KEY).catch(() => {});
   },
 
@@ -686,7 +700,8 @@ export const useGame = create<GameState>()((set, get) => ({
   async startMatch(kind = 'energy', offerId) {
     const s = get();
     s.syncEnergy();
-    const cost = kind === 'energy' ? config.matchEnergyCost : config.fixtureEnergyCost;
+    // A challenge match from the map costs and pays like an energy match.
+    const cost = kind === 'energy' || kind === 'meydan' ? config.matchEnergyCost : config.fixtureEnergyCost;
     if (get().energy < cost) return 'no_energy';
     if (kind !== 'energy' && s.mode !== 'online') return 'error';
     let matchId: string | null = null;
@@ -706,6 +721,11 @@ export const useGame = create<GameState>()((set, get) => ({
           void get().refreshCareer();
           return 'already_played';
         }
+        // The challenge closed (or the player changed mahalle) while its screen was open.
+        if (kind === 'meydan' && e instanceof ApiError && (e.code === 'not_found' || e.code === 'not_member')) {
+          void get().refreshMeydanlar();
+          return 'already_played';
+        }
         console.warn('match-start failed', e);
         return 'error';
       }
@@ -720,7 +740,7 @@ export const useGame = create<GameState>()((set, get) => ({
       set({ energy: s.energy - config.matchEnergyCost, energyUpdatedAt: wasFull ? Date.now() : s.energyUpdatedAt });
     }
     const plan = planMatch(setup);
-    const names = mateNames(kind === 'mahalle' ? s.mahalle?.members : undefined, s.name);
+    const names = mateNames(kind === 'mahalle' || kind === 'meydan' ? s.mahalle?.members : undefined, s.name);
     set({
       match: {
         kind, opponentName, matchId, setup, plan, i: 0, inputs: [], names,
@@ -820,6 +840,7 @@ export const useGame = create<GameState>()((set, get) => ({
     });
     saveCharacter(get());
     if (m.kind === 'mahalle') void get().refreshMahalleToday();
+    if (m.kind === 'meydan') void get().refreshMeydanlar();
     if (s.mode === 'online') void get().refreshKariyer();
     return post;
   },

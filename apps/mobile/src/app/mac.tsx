@@ -303,7 +303,7 @@ function Match2D() {
   const score = m ? liveScore(m, between ? clock + 1 : minute) : { us: 0, them: 0 };
   const total = m?.plan.moments.length ?? 3;
   // Fixture matches name the real sides: the club in the league, the mahalle in a mahalle match.
-  const homeName = m?.kind === 'league' ? career?.contract?.clubName : m?.kind === 'mahalle' ? mahalleName : undefined;
+  const homeName = m?.kind === 'league' ? career?.contract?.clubName : m?.kind === 'mahalle' || m?.kind === 'meydan' ? mahalleName : undefined;
   const homeCode = homeName ? crestCode(homeName) : t('club.home.code');
   const awayCode = m?.opponentName ? crestCode(m.opponentName) : t('club.away.code');
   const sceneH = Math.min((width * 560) / 390, height - 270 - insets.bottom);

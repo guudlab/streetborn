@@ -37,6 +37,16 @@ export interface MahalleConfig {
   /** Mahalle Ligi: a mahalle joins Monday's groups with this many real members and a mahalle match in the last `ligActiveDays` days. */
   ligMinRealMembers: number;
   ligActiveDays: number;
+  /** Map: bot mahalleler fill an area up to this many pins. */
+  haritaMinPins: number;
+  /** Days a captain waits before moving the mahalle to another district. */
+  yerChangeDays: number;
+  /** Challenge from the map: hours both sides have to play their matches. */
+  meydanHours: number;
+  /** Days before the same two mahalleler can meet in a challenge again. */
+  meydanRematchDays: number;
+  /** Respect for each member of the winning side who played. A challenge never pays coin. */
+  meydanRespectWin: number;
 }
 
 /** One amateur league level (GDD v3.1 section 7). Multipliers are x100 so the math stays integer. */
@@ -327,6 +337,11 @@ export const DEFAULT_CONFIG: EconomyConfig = {
     fillTheirWeights: [45, 40, 15],
     ligMinRealMembers: 2,
     ligActiveDays: 7,
+    haritaMinPins: 6,
+    yerChangeDays: 30,
+    meydanHours: 24,
+    meydanRematchDays: 7,
+    meydanRespectWin: 2,
   },
 
   // GDD v3.1 offer and league blocks.

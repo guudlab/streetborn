@@ -10,13 +10,14 @@ import { Icon } from '../ui/Icon.tsx';
 import { buzz, Cta, Ghost, H3, T } from '../ui/kit.tsx';
 import { Shell } from '../ui/mahalle.tsx';
 import { Amount, Ico } from '../ui/sade.tsx';
+import { CevreCard } from '../ui/cevre.tsx';
 import { LigCard } from '../ui/mahalle-lig.tsx';
 import { TodayCard } from '../ui/mahalle-mac.tsx';
 import { closeSheet, openSheet, SheetText, toast } from '../ui/overlay.tsx';
 import { t } from '../i18n/index.ts';
 import { PressableScale } from '../ui/motion.tsx';
 
-// The player's mahalle: today's match, the Mahalle Ligi group, squad, invite code and link, leave.
+// The player's mahalle: today's match, the map of the mahalleler around, the Mahalle Ligi group, squad, invite code and link, leave.
 
 async function shareInvite(name: string, code: string) {
   const link = `${INVITE_BASE}/davet/${code}`;
@@ -38,7 +39,7 @@ export default function Mahalle() {
   const blocked = useGame(s => s.blocked);
   const me = useGame(s => s.mahalleToday?.me);
   useEffect(() => { void refresh(); }, [refresh]);
-  const pull = useCallback(() => Promise.all([refresh(), useGame.getState().refreshMahalleToday()]), [refresh]);
+  const pull = useCallback(() => Promise.all([refresh(), useGame.getState().refreshMahalleToday(), useGame.getState().refreshMeydanlar()]), [refresh]);
   if (!mahalle) return null;
 
   const members = mahalle.members;
@@ -72,6 +73,8 @@ export default function Mahalle() {
       </View>
 
       <TodayCard />
+
+      <CevreCard />
 
       <LigCard />
 

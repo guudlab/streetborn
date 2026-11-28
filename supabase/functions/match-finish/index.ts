@@ -105,8 +105,9 @@ Deno.serve(handle(async (req) => {
     const league = leagueReward(report, flagged, contract.tier, config);
     reward = { coin: league.coin, xp: league.xp, capped: false };
     extra = { trustDelta: league.trustDelta };
-  } else if (match.kind === 'energy') {
+  } else if (match.kind === 'energy' || match.kind === 'meydan') {
     // A club contract multiplies energy match coin and the daily cap; mahalle matches never.
+    // A challenge match from the map is an energy match with a named rival: same pay, same cap.
     const multiplier = contract?.active ? config.career.tiers[contract.tier]!.coinMultiplierX100 : 100;
     reward = matchReward(report, flagged, Number(earnedToday), config, multiplier);
   } else {
