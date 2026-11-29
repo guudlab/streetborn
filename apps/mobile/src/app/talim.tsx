@@ -11,13 +11,13 @@ import { markHint, useHints } from '../game/hints.ts';
 import { SERVER_DRILL, useGame, type DrillOutcome, type LiveDrill } from '../game/store.ts';
 import { t, type Key } from '../i18n/index.ts';
 import { colors } from '../theme.ts';
-import { BakkalaKos } from '../ui/drills/BakkalaKos.tsx';
 import { DRILL_ICON, Star, StarTrack, type DrillGameHandle } from '../ui/drills/common.tsx';
 import { BadgeCard, ResultBackdrop, RewardCard, Sparkles } from '../ui/drills/reward.tsx';
 import { DuvarPasi } from '../ui/drills/DuvarPasi.tsx';
 import { Hedef } from '../ui/drills/Hedef.tsx';
 import { HowTo, HowToSteps } from '../ui/drills/HowTo.tsx';
 import { Merdiven } from '../ui/drills/Merdiven.tsx';
+import { Slalom } from '../ui/drills/Slalom.tsx';
 import { Omuz } from '../ui/drills/Omuz.tsx';
 import { openEnergySheet } from '../ui/energy.tsx';
 import { Icon } from '../ui/Icon.tsx';
@@ -33,7 +33,7 @@ import { bootIcon, Bubble, Ico, Segments } from '../ui/sade.tsx';
 // "Tekrar" starts the next round after a one-beat countdown; with no free drill and
 // no energy left it starts a serbest antrenman, which pays nothing but keeps the record.
 
-const GAMES = { sut: Hedef, pas: DuvarPasi, hiz: BakkalaKos, fizik: Merdiven, omuz: Omuz } as const;
+const GAMES = { sut: Hedef, pas: DuvarPasi, hiz: Slalom, fizik: Merdiven, omuz: Omuz } as const;
 const GRADE_KEY = { mukemmel: 'train.grade.mukemmel', iyi: 'train.grade.iyi', kacti: 'train.grade.kacti' } as const;
 const COUNT_MS = 700;
 

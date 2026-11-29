@@ -20,7 +20,7 @@ export interface MatchConfig {
 export type ToWebView =
   | { t: 'model'; key: string; i: number; n: number; d: string }
   | { t: 'go'; cfg: MatchConfig }
-  | { t: 'call'; fn: 'start' | 'shoot' | 'tackle' | 'passTo' | 'setPaused' | 'setCharging' | 'dispose'; args: unknown[] };
+  | { t: 'call'; fn: 'start' | 'shoot' | 'tackle' | 'passTo' | 'drill' | 'setPaused' | 'setCharging' | 'dispose'; args: unknown[] };
 
 export type FromWebView =
   | { t: 'hello' }

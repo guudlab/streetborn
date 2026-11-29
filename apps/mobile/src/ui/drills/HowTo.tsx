@@ -104,7 +104,7 @@ function PasDemo() {
   const f = 0.76;
   return (
     <>
-      <View style={{ position: 'absolute', left: 0, right: 0, top: 0, height: 22, backgroundColor: '#2A2421', borderBottomWidth: 3, borderColor: '#1F1A18' }} />
+      <View style={{ position: 'absolute', left: 60, right: 60, top: 4, height: 22, borderRadius: 3, backgroundColor: '#12150D', borderWidth: 2, borderColor: colors.l700 }} />
       <Spot x={L.x} y={L.y} />
       <Spot x={R.x} y={R.y} />
       <Closing p={p} x={L.x} y={L.y} from={0.05} to={0.31} />
@@ -125,14 +125,14 @@ function PasDemo() {
   );
 }
 
-// Bakkala koş: a crate comes down the lane, tap a side to switch lanes.
+// Slalom: something comes down the lane, tap a side to switch lanes.
 function KosDemo() {
   const p = useLoop(2800);
   return (
     <>
       {[105, 175].map(x => <View key={x} style={{ position: 'absolute', left: x - 1, top: 0, bottom: 0, width: 2, backgroundColor: colors.line }} />)}
       <Mover p={p} x={140} y={[[0, 0.85], [-20, 190]]} size={{ w: 30, h: 26 }}>
-        <View style={{ flex: 1, borderRadius: 4, backgroundColor: '#8A5A2B', borderWidth: 2, borderColor: '#5E3B1A' }} />
+        <View style={{ flex: 1, borderRadius: 4, backgroundColor: '#FF7A2E', borderWidth: 2, borderColor: '#F2F2EE' }} />
       </Mover>
       <Mover p={p} x={[[0, 0.3, 0.38, 0.82, 0.92], [140, 140, 70, 70, 140]]} y={130} size={{ w: 44, h: 50 }}>{img(ICONS.oyuncuKosu, 44, 50)}</Mover>
       <Ripple p={p} x={44} y={128} at={0.3} />
@@ -141,7 +141,7 @@ function KosDemo() {
   );
 }
 
-// Merdiven: left, right, in turn; the climber goes up a step each time.
+// Merdiven: left, right, in turn; a rung of the ladder each time.
 function MerdivenDemo() {
   const p = useLoop(2600);
   const taps = [0.12, 0.37, 0.62, 0.87];
@@ -149,8 +149,8 @@ function MerdivenDemo() {
   const up = (d: number): Frames => [[0, ...taps.flatMap(a => [a, a + 0.04]), 0.95, 1], [0, ...taps.flatMap((_, i) => [i * d, (i + 1) * d]), 4 * d, 4 * d]];
   return (
     <>
-      {[0, 1, 2, 3, 4].map(i => <View key={i} style={{ position: 'absolute', left: 104 + i * 18, top: 104 - i * 18, width: 72, height: 6, borderRadius: 2, backgroundColor: '#3A3A3A' }} />)}
-      <Mover p={p} x={[up(18)[0], up(18)[1].map(v => 118 + v)]} y={[up(-18)[0], up(-18)[1].map(v => 84 + v)]} opacity={[[0, 0.94, 0.97, 1], [1, 1, 0, 0]]} size={{ w: 34, h: 40 }}>{img(ICONS.oyuncuKosu, 34, 40)}</Mover>
+      {[0, 1, 2, 3, 4].map(i => <View key={i} style={{ position: 'absolute', left: 104, top: 112 - i * 18, width: 72, height: 4, borderRadius: 2, backgroundColor: '#F2C94C' }} />)}
+      <Mover p={p} x={123} y={[up(-18)[0], up(-18)[1].map(v => 92 + v)]} opacity={[[0, 0.94, 0.97, 1], [1, 1, 0, 0]]} size={{ w: 34, h: 40 }}>{img(ICONS.oyuncuKosu, 34, 40)}</Mover>
       <Spot x={L.x} y={L.y} r={20}><T w={600} size={12} color={colors.g200}>{t('talim.left')}</T></Spot>
       <Spot x={R.x} y={R.y} r={20}><T w={600} size={12} color={colors.g200}>{t('talim.right')}</T></Spot>
       {taps.map((a, i) => <Ripple key={i} p={p} x={i % 2 ? R.x : L.x} y={i % 2 ? R.y : L.y} at={a} />)}
