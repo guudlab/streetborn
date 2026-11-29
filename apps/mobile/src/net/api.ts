@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { DrillInputs, DrillName, HaritaScope, Tier, YolState } from '@streetborn/economy';
+import type { DrillInputs, DrillName, HaritaScope, RekorState, Tier, YolState } from '@streetborn/economy';
 import { ENGINE_VERSION, type ChanceInput, type MatchResult, type MatchSetup } from '@streetborn/engine';
 
 import type { Character } from '../game/character.ts';
@@ -388,6 +388,15 @@ export async function loadTrainingToday(): Promise<TrainingToday> {
   const { data, error } = await supabase.rpc('antrenman_bugun');
   if (error) throw new ApiError(error.message);
   return data as TrainingToday;
+}
+
+/** The mahalle's drill records: all time, this week and last week (the player alone without a mahalle). */
+export async function loadRekorlar(): Promise<RekorState | null> {
+  await ensureSession();
+  const supabase = await client();
+  const { data, error } = await supabase.rpc('antrenman_rekorlar');
+  if (error) throw new ApiError(error.message);
+  return (data as RekorState | null) ?? null;
 }
 
 /** Collects a reached stop of the week's antrenman yolu (its index) or the streak's reward ('seri'). The server checks what is earned. */

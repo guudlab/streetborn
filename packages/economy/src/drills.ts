@@ -427,6 +427,9 @@ export function keremRecord(stat: DrillName, level: number, cfg: TrainingConfig)
  */
 export const dailyDrill = (day: string): StatName => STAT_NAMES[rng(`gunun-talimi:${day}`)(STAT_NAMES.length)]!;
 
+/** The drill of the week (`week`: its Monday, YYYY-MM-DD): the mahalle's weekly record race. Only for show. */
+export const weeklyDrill = (week: string): DrillName => DRILL_NAMES[rng(`haftanin-antrenmani:${week}`)(DRILL_NAMES.length)]!;
+
 /** Usta badge a best score has earned: 0 none, 1 bronze, 2 silver, 3 gold. Only for show. */
 export function drillBadge(drill: DrillName, best: number | null | undefined, cfg: TrainingConfig): 0 | 1 | 2 | 3 {
   return badgeScores(drill, cfg).filter((at) => (best ?? -1) >= at).length as 0 | 1 | 2 | 3;
