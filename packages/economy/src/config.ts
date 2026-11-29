@@ -1,4 +1,5 @@
 import type { DrillName } from './drills.ts';
+import type { YolConfig } from './yol.ts';
 
 /**
  * Economy parameters. The live values are stored in the Supabase `config` table
@@ -104,6 +105,8 @@ export interface TrainingConfig {
   /** Hedef şut (the shooting drill on the 3D pitch): scores for 1, 2 and 3 stars, and for the usta badges. `drillStars.shooting` was teneke's. */
   hedefStars: [number, number, number];
   hedefBadges: [number, number, number];
+  /** Antrenman yolu (the week's star track) and the streak's coin (see yol.ts). */
+  yol: YolConfig;
   /** Best scores for the bronze, silver and gold usta badge (profile only, no reward). */
   drillBadges: Record<DrillName, [number, number, number]>;
   /** The mini games get harder (tier 1 and 2) once the stat reaches these values. */
@@ -381,6 +384,8 @@ export const DEFAULT_CONFIG: EconomyConfig = {
     drillMissXp: 8,
     // Mini game scores: cans down, pass points, obstacles passed, steps climbed.
     hedefStars: [6, 16, 28],
+    // Kaan's card (2026-11-28) recommended option: at most 150 coin a week, about 4% of the lightest player's weekly income (Gunluk_Akis: ~500 coin a day).
+    yol: { stops: [{ stars: 10, coin: 20 }, { stars: 20, coin: 40 }, { stars: 30, coin: 60 }], streakDays: 7, streakCoin: 30 },
     hedefBadges: [34, 44, 54],
     drillStars: { shooting: [2, 4, 6], passing: [10, 28, 56], pace: [12, 18, 24], stamina: [36, 50, 60], defense: [4, 7, 9] },
   drillBadges: { shooting: [4, 5, 6], passing: [40, 70, 100], pace: [18, 22, 24], stamina: [50, 60, 66], defense: [7, 9, 10] },

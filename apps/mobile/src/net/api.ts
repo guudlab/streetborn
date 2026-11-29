@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { DrillInputs, DrillName, HaritaScope, Tier } from '@streetborn/economy';
+import type { DrillInputs, DrillName, HaritaScope, Tier, YolState } from '@streetborn/economy';
 import { ENGINE_VERSION, type ChanceInput, type MatchResult, type MatchSetup } from '@streetborn/engine';
 
 import type { Character } from '../game/character.ts';
@@ -377,6 +377,8 @@ export interface TrainingToday {
   boots: Boots | null;
   /** Trained the three days before: one more free drill today. */
   streak: boolean;
+  /** The week's antrenman yolu and the training days (absent on a server from before it). */
+  yol?: YolState;
 }
 
 /** Today's training counts, stars and records, and the boots in use. */
@@ -387,6 +389,10 @@ export async function loadTrainingToday(): Promise<TrainingToday> {
   if (error) throw new ApiError(error.message);
   return data as TrainingToday;
 }
+
+/** Collects a reached stop of the week's antrenman yolu (its index) or the streak's reward ('seri'). The server checks what is earned. */
+export const claimYol = (what: number | 'seri') =>
+  call<{ coin: number; balance: number | null; yol: YolState }>('train', what === 'seri' ? { action: 'claim', what: 'seri' } : { action: 'claim', what: 'yol', stop: what });
 
 export const refillEnergy = () => call<{ gem: number; energy: { energy: number; updatedAt: number } }>('shop', { action: 'refill' });
 export const buyItem = (itemId: string) => call<{ currency: 'coin' | 'gem'; price: number; balance: number }>('shop', { action: 'buy', itemId });

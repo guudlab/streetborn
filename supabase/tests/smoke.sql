@@ -582,6 +582,42 @@ do $$ declare p uuid := '00000000-0000-0000-0000-000000000962'; w record; s1 big
 end $$;
 reset role;
 
+-- Antrenman yolu: the week's stars and the training days are read from the log, a stop or a
+-- streak milestone is paid once per key, and clients can call neither function.
+set role service_role;
+do $$ declare p uuid := '00000000-0000-0000-0000-000000000962'; r jsonb; coin0 bigint; k text; begin
+  r := antrenman_yolu_durum(p, mahalle_today());
+  if (r->>'week')::date <> lig_week(mahalle_today()) or (r->>'stars')::int < 3 or r->'claimed' <> '[]'::jsonb or (r->>'weeks')::int <> 0
+     or not r->'days' @> to_jsonb(array[mahalle_today(), mahalle_today() - 1, mahalle_today() - 3])
+     or r->'days' @> to_jsonb(array[mahalle_today() - 2]) then
+    raise exception 'antrenman_yolu_durum wrong: %', r;
+  end if;
+  select coin into coin0 from wallets where player_id = p;
+  k := 'yol:' || p || ':' || (r->>'week') || ':2';
+  r := antrenman_odul(p, 'antrenman_yolu', k, 'final', 60);
+  if r <> jsonb_build_object('paid', 60, 'coin', coin0 + 60) then raise exception 'track stop not paid: %', r; end if;
+  r := antrenman_odul(p, 'antrenman_yolu', k, 'final', 60);
+  if r <> jsonb_build_object('paid', 0, 'coin', coin0 + 60) or (select coin from wallets where player_id = p) <> coin0 + 60 then
+    raise exception 'track stop paid twice: %', r;
+  end if;
+  r := antrenman_yolu_durum(p, mahalle_today());
+  if r->'claimed' <> jsonb_build_array(k) or (r->>'weeks')::int <> 1 then raise exception 'claim not shown: %', r; end if;
+  begin perform antrenman_odul(p, 'match', 'x', null, 60); raise exception 'should have failed';
+  exception when others then if sqlerrm <> 'bad_reason' then raise; end if; end;
+  raise notice 'antrenman yolu: ok';
+end $$;
+reset role;
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000962';
+do $$ declare r jsonb := antrenman_bugun(); begin
+  if (r->'yol'->>'weeks')::int <> 1 then raise exception 'antrenman_bugun without yol: %', r; end if;
+  begin perform antrenman_odul('00000000-0000-0000-0000-000000000962', 'antrenman_yolu', 'y', null, 60); raise exception 'should have failed';
+  exception when insufficient_privilege then null; end;
+  begin perform antrenman_yolu_durum('00000000-0000-0000-0000-000000000962', current_date); raise exception 'should have failed';
+  exception when insufficient_privilege then null; end;
+  raise notice 'antrenman yolu rls: ok';
+end $$;
+reset role;
+
 -- Phone events: one answer a day, effects applied once, a cost above the balance refused.
 insert into auth.users values ('00000000-0000-0000-0000-000000000961');
 set role service_role;

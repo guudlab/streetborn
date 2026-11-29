@@ -1,6 +1,6 @@
 import {
-  computeRating, currentEnergy, DEFAULT_CONFIG, defenseTier, drillGain, drillScore, drillStars, drillTier, keremRecord, levelForXp, matchReward, starScores, starsGrade,
-  type DrillInputs, type DrillName, type Tier,
+  computeRating, currentEnergy, DEFAULT_CONFIG, defenseTier, drillGain, drillScore, drillStars, drillTier, keremRecord, levelForXp, matchReward, seriKey, starScores, starsGrade, weekStart, yolKey, yolView, istanbulDay,
+  type DrillInputs, type DrillName, type Tier, type YolState, type YolView,
 } from '@streetborn/economy';
 import {
   ENGINE_VERSION, planMatch, playChance, simulateMatch, skippedDefense,
@@ -11,7 +11,7 @@ import { create } from 'zustand';
 
 import {
   ApiError, blockPlayer, cheerMate, createMahalle as apiCreateMahalle, finishMatch as apiFinish, joinMahalleByCode, joinMahalleById, leaveMahalle as apiLeaveMahalle,
-  acceptOffer as apiAcceptOffer, buyItem as apiBuyItem, buyBoots as apiBuyBoots, buyLife as apiBuyLife, claimHalisaha as apiClaimHalisaha, careerStatus, equipItem, finishDrill as apiFinishDrill, loadShopToday, refillEnergy, loadTrainingToday, startDrill as apiStartDrill, trainPrivate, loadBlocked, loadCareer, loadMahalle, loadMahalleToday, loadMeydanlar, loadProfile, reportPlayer, unblockPlayer, saveProfile, startMatch as apiStart, storedPlayerId, kariyerDurum, kariyerMasaj, kariyerSec, kariyerTelefon, deleteAccount as apiDeleteAccount, devTool as apiDevTool, type DevAction, ensureSession, syncPurchases,
+  acceptOffer as apiAcceptOffer, buyItem as apiBuyItem, buyBoots as apiBuyBoots, buyLife as apiBuyLife, claimHalisaha as apiClaimHalisaha, claimYol as apiClaimYol, careerStatus, equipItem, finishDrill as apiFinishDrill, loadShopToday, refillEnergy, loadTrainingToday, startDrill as apiStartDrill, trainPrivate, loadBlocked, loadCareer, loadMahalle, loadMahalleToday, loadMeydanlar, loadProfile, reportPlayer, unblockPlayer, saveProfile, startMatch as apiStart, storedPlayerId, kariyerDurum, kariyerMasaj, kariyerSec, kariyerTelefon, deleteAccount as apiDeleteAccount, devTool as apiDevTool, type DevAction, ensureSession, syncPurchases,
   type MahalleColor, type MahalleEmblem, type MahalleInfo, type MahalleToday, type Meydanlar, type MatchKind, type ServerStat, type TrainResponse, type Boots, type Profile, type ReportReason, type Career, type CatalogItem, type Choice, type GemGrant, type InjuryKind, type Kariyer, type OwnedItem,
 } from '../net/api.ts';
 import { loadAccount, signOutAll, type Account } from '../net/auth.ts';
@@ -160,6 +160,8 @@ interface GameState {
   stats: Stats; drillProgress: Stats; trainFree: number;
   /** Trained the three days before: today has one more free drill (online). */
   trainStreak: boolean;
+  /** The week's antrenman yolu and the training streak; null offline or before it loads. */
+  yol: YolView | null;
   /** Today's best stars and the best score ever per mini game, and the boots in use (online). */
   drillStars: Partial<Record<DrillKey, number>>; drillRecords: Partial<Record<DrillKey, number>>; boots: Boots | null;
   /** The mini game being played. */
@@ -239,6 +241,8 @@ interface GameState {
   buyLife(id: string): Promise<'ok' | 'no_coin' | 'owned' | 'locked' | 'needs' | 'error'>;
   /** Collects the halısaha income; returns the coin paid, or null when it failed. */
   claimHalisaha(): Promise<number | null>;
+  /** Collects a reached stop of antrenman yolu (index) or the streak reward; the coin paid, or null on failure. */
+  claimYol(what: number | 'seri'): Promise<number | null>;
   equip(id: string, on: boolean): Promise<void>;
   /** Store price labels of the gem packs (iOS/Android with RevenueCat), by pack id. */
   gemPrices: Record<string, string>;
@@ -296,6 +300,24 @@ async function restoreInvite() {
     const code = await AsyncStorage.getItem(INVITE_KEY);
     if (code && /^[A-Za-z0-9]{6}$/.test(code)) useGame.setState({ pendingInvite: code.toUpperCase() });
   } catch { /* no saved invite */ }
+}
+
+/** Offline the track lives for the session only, like the rest of the prototype's training. */
+const LOCAL = 'local';
+let localYol: YolState | null = null;
+function localYolState(): YolState {
+  const day = istanbulDay(Date.now());
+  if (localYol?.day !== day) localYol = { day, week: weekStart(day), stars: localYol?.week === weekStart(day) ? localYol.stars : 0, days: localYol?.days ?? [], claimed: localYol?.claimed ?? [], weeks: localYol?.weeks ?? 0 };
+  return localYol;
+}
+
+/** The offline track before the first drill of the session. */
+export const localYolView = (): YolView => yolView(localYolState(), LOCAL, config.training);
+
+/** The track and the streak from the server's counts; the claimed keys carry the player's id. */
+async function yolOf(state: YolState | undefined): Promise<YolView | null> {
+  const playerId = state ? await storedPlayerId().catch(() => null) : null;
+  return state && playerId ? yolView(state, playerId, config.training) : null;
 }
 
 async function cachedMahalle(playerId: string): Promise<MahalleInfo | null> {
@@ -420,6 +442,7 @@ export const useGame = create<GameState>()((set, get) => ({
   drillProgress: { sut: 1, pas: 0, hiz: 2, fizik: 0 },
   trainFree: 3,
   trainStreak: false,
+  yol: null,
   drillStars: {},
   drillRecords: {},
   boots: null,
@@ -471,7 +494,7 @@ export const useGame = create<GameState>()((set, get) => ({
 
   async signedIn() {
     // Whatever was cached belonged to the session before; the server has the truth.
-    set({ mahalle: null, mahalleReady: false, mahalleToday: null, meydanlar: null, career: null, kariyer: null, careerTried: false, kariyerTried: false, account: null, owned: [], halisahaDays: 0, character: null, drillStars: {}, drillRecords: {}, boots: null, drill: null, trainStreak: false });
+    set({ mahalle: null, mahalleReady: false, mahalleToday: null, meydanlar: null, career: null, kariyer: null, careerTried: false, kariyerTried: false, account: null, owned: [], halisahaDays: 0, character: null, drillStars: {}, drillRecords: {}, boots: null, drill: null, trainStreak: false, yol: null });
     await connect(true);
     await get().refreshMahalle();
     set({ auth: 'in' });
@@ -646,7 +669,7 @@ export const useGame = create<GameState>()((set, get) => ({
       mahalle: null, mahalleReady: false, mahalleToday: null, meydanlar: null, blocked: [], career: null, kariyer: null, careerTried: false, kariyerTried: false, account: null,
       careerNews: null, kariyerNews: null, seasonSummary: null, pendingInvite: null, club: t('club.home'), level: 1, xp: 0, coins: 0, gems: 0,
       stats: { sut: 40, pas: 40, hiz: 40, fizik: 40 }, drillProgress: { sut: 0, pas: 0, hiz: 0, fizik: 0 }, form: [],
-      drillStars: {}, drillRecords: {}, boots: null, drill: null, trainStreak: false,
+      drillStars: {}, drillRecords: {}, boots: null, drill: null, trainStreak: false, yol: null,
       owned: [], catalog: [], halisahaDays: 0, match: null, post: null,
     });
   },
@@ -902,7 +925,8 @@ export const useGame = create<GameState>()((set, get) => ({
         drillRecords: { ...s.drillRecords, [key]: r.record.best },
         boots: r.boots && r.boots.usesLeft > 0 ? r.boots : r.boots ? null : s.boots,
       });
-      if (r.boots && r.boots.usesLeft <= 0) void get().refreshTraining();
+      // The stars move the week's track and the day counts for the streak.
+      if (!d.practice || (r.boots && r.boots.usesLeft <= 0)) void get().refreshTraining();
       out = {
         key, score: r.score, stars: r.stars, grade: GRADE_TR[r.grade], ap: r.ap, bootAp: r.bootAp, xp: r.xp,
         ups: r.player.level - s.level, statUp: r.stat ? r.stat.after - r.stat.before : 0, before: r.stat?.before ?? 0, after: r.stat?.after ?? 0,
@@ -931,6 +955,11 @@ export const useGame = create<GameState>()((set, get) => ({
         ...(!d.practice && { drillStars: { ...s.drillStars, [key]: Math.max(s.drillStars[key] ?? 0, stars) } }),
         drillRecords: { ...s.drillRecords, [key]: best },
       });
+      if (!d.practice) {
+        const y = localYolState();
+        localYol = { ...y, stars: y.stars + stars, days: y.days.includes(y.day) ? y.days : [...y.days, y.day] };
+        set({ yol: yolView(localYol, LOCAL, tc) });
+      }
       out = {
         key, score, stars, grade: GRADE_TR[grade], ap: gain.ap, bootAp: 0, xp: gain.xp, ups: level - s.level, statUp,
         before, after: before + statUp, progress, record: { best, previous }, kerem: d.kerem, trust: 0, practice: d.practice,
@@ -980,6 +1009,7 @@ export const useGame = create<GameState>()((set, get) => ({
         trainStreak: !!today.streak,
         privateLeft: Math.max(0, tc.privateSessionsPerDay - today.private),
         drillStars: byKey(today.stars), drillRecords: byKey(today.records), boots: today.boots ?? null,
+        yol: await yolOf(today.yol),
       });
     } catch (e) {
       console.warn('Could not load today\'s training', e);
@@ -1067,6 +1097,27 @@ export const useGame = create<GameState>()((set, get) => ({
       }
       console.warn('lifestyle purchase failed', e);
       return 'error';
+    }
+  },
+
+  async claimYol(what) {
+    if (get().mode !== 'online') {
+      const y = localYolState(), v = yolView(y, LOCAL, config.training);
+      const stop = what === 'seri' ? null : v.stops[what];
+      const keys = what === 'seri' ? v.seriDue.map(d => seriKey(LOCAL, d)) : stop?.reached && !stop.claimed ? [yolKey(LOCAL, y.week, what)] : [];
+      const coin = keys.length * (stop ? stop.coin : config.training.yol.streakCoin);
+      localYol = { ...y, claimed: [...y.claimed, ...keys], weeks: y.weeks + (keys.length && what === v.stops.length - 1 ? 1 : 0) };
+      set({ coins: get().coins + coin, yol: yolView(localYol, LOCAL, config.training) });
+      return coin;
+    }
+    try {
+      const r = await apiClaimYol(what);
+      set({ ...(r.balance !== null && { coins: r.balance }), yol: await yolOf(r.yol) });
+      return r.coin;
+    } catch (e) {
+      console.warn('antrenman yolu claim failed', e);
+      void get().refreshTraining();
+      return null;
     }
   },
 

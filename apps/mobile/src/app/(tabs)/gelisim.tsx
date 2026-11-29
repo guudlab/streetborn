@@ -17,6 +17,7 @@ import { buzz, Caps, CoachFace, Cta, H1, T } from '../../ui/kit.tsx';
 import { PressableScale } from '../../ui/motion.tsx';
 import { Amount, bootIcon, Bubble, Ico, Segments, Tile, type IconAsset } from '../../ui/sade.tsx';
 import { Star } from '../../ui/drills/common.tsx';
+import { YolStrip } from '../../ui/yol.tsx';
 import { pitchModels } from '../../ui/drills/Saha3D.tsx';
 import { preloadModels } from '../../ui/Model3D.tsx';
 import { DEFAULT_CHARACTER } from '../../game/character.ts';
@@ -100,7 +101,8 @@ export default function Gelisim() {
   };
 
   return (
-    <ScrollView contentContainerStyle={{ flexGrow: 1, paddingTop: insets.top + 12, paddingHorizontal: 20, paddingBottom: TAB_BAR_SPACE + insets.bottom, gap: 16 }}>
+    <View style={{ flex: 1 }}>
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1, paddingTop: insets.top + 12, paddingHorizontal: 20, paddingBottom: 16, gap: 16 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 }}>
         <H1>{t('tab.train')}</H1>
         <View accessible accessibilityLabel={`${t('train.overall')} ${ovr(g.stats)}`} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6 }}>
@@ -109,6 +111,8 @@ export default function Gelisim() {
         </View>
       </View>
       <Bubble text={g.drillStars[daily] === 3 || g.drillStars.omuz === 3 ? t('daily.ready') : t(`daily.${today}`)} size={36} />
+
+      <YolStrip />
 
       <View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         {KEYS.map(k => {
@@ -158,7 +162,9 @@ export default function Gelisim() {
       )}
       {last && <DrillResult r={last} stat={DRILLS[last.key].stat} level={g.level} need={need(last.key)} />}
       {online && g.level >= BOOTS_FROM && <BootsChip />}
-      <View style={{ flexDirection: 'row', gap: 8 }}>
+    </ScrollView>
+      {/* The start button stays in reach however long the page above grows. */}
+      <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 20, paddingTop: 8, paddingBottom: TAB_BAR_SPACE + insets.bottom }}>
         <Cta
           style={{ flex: 1 }} busy={busy}
           onPress={() => void startDrill()}
@@ -186,7 +192,7 @@ export default function Gelisim() {
           </PressableScale>
         )}
       </View>
-    </ScrollView>
+    </View>
   );
 }
 

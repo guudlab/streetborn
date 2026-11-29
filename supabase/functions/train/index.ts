@@ -4,7 +4,9 @@
 // the raw inputs, which are scored here with the same code the app ran. Stars pay
 // the grades' AP and XP, and boots with talim left add AP to a 3-star drill. A
 // `private` session costs coin by the stat's value. AP, stat points, XP and every
-// amount are computed here; the client never sends them.
+// amount are computed here; the client never sends them. `claim` pays what the week's
+// antrenman yolu or the training streak has earned: the stars and the days are read from the
+// log here, and each reward is paid once by its idempotency key.
 import {
   DRILL_NAMES,
   STAT_NAMES,
@@ -23,10 +25,14 @@ import {
   privateCost,
   spendEnergy,
   starsGrade,
+  yolKey,
+  seriKey,
+  yolView,
   type DrillName,
   type EconomyConfig,
   type StatName,
   type Tier,
+  type YolState,
 } from '../../../packages/economy/src/index.ts';
 import { handle, HttpError, json } from '../_shared/http.ts';
 import { admin, loadEconomyConfig, randomSeed, requirePlayer } from '../_shared/supabase.ts';
@@ -52,6 +58,7 @@ Deno.serve(handle(async (req) => {
   const config = await loadEconomyConfig();
 
   if (action === 'finish') return json(await finish(playerId, body, config));
+  if (action === 'claim') return json(await claim(playerId, body, config));
   const stat = body.stat as DrillName;
   if (action === 'start' && DRILL_NAMES.includes(stat)) return json(await start(playerId, stat, body.practice === true, config));
   if (action === 'private' && STAT_NAMES.includes(stat as StatName)) return json(await privateSession(playerId, stat as StatName, config));
@@ -210,6 +217,41 @@ async function privateSession(playerId: string, stat: StatName, config: EconomyC
     player: { xp: xpAfter, level, coin: Number(wallet.coin) - coin },
     energy: null,
   };
+}
+
+/** Collects a reached stop of the week's track (`what: 'yol', stop`) or the streak's due rewards (`what: 'seri'`). */
+async function claim(playerId: string, body: Record<string, unknown>, config: EconomyConfig) {
+  const tc = config.training;
+  const load = async () => {
+    const { data, error } = await admin.rpc('antrenman_yolu_durum', { p_player: playerId, p_day: await todayIstanbul() });
+    if (error) throw error;
+    return data as YolState;
+  };
+  const state = await load();
+  const view = yolView(state, playerId, tc);
+  const due: { reason: string; key: string; ref: string; coin: number }[] = [];
+  if (body.what === 'seri') {
+    for (const day of view.seriDue) due.push({ reason: 'antrenman_serisi', key: seriKey(playerId, day), ref: day, coin: tc.yol.streakCoin });
+  } else if (body.what === 'yol') {
+    const i = body.stop as number;
+    const stop = Number.isInteger(i) ? view.stops[i] : undefined;
+    if (!stop) throw new HttpError(400, 'bad_stop');
+    if (!stop.reached) throw new HttpError(409, 'not_reached');
+    // The last stop is the week's badge: its ledger rows are the weeks completed.
+    if (!stop.claimed && stop.coin > 0) {
+      due.push({ reason: 'antrenman_yolu', key: yolKey(playerId, state.week, i), ref: i === view.stops.length - 1 ? 'final' : state.week, coin: stop.coin });
+    }
+  } else throw new HttpError(400, 'bad_what');
+
+  let coin = 0, balance: number | null = null;
+  for (const d of due) {
+    const { data, error } = await admin.rpc('antrenman_odul', { p_player: playerId, p_reason: d.reason, p_key: d.key, p_ref: d.ref, p_coin: d.coin });
+    fail(error);
+    const r = data as { paid: number; coin: number };
+    coin += r.paid;
+    balance = Number(r.coin);
+  }
+  return { coin, balance, yol: due.length ? await load() : state };
 }
 
 async function todayIstanbul(): Promise<string> {
