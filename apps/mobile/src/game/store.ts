@@ -1,6 +1,6 @@
 import {
   computeRating, currentEnergy, DEFAULT_CONFIG, defenseTier, drillGain, drillScore, drillStars, drillTier, keremRecord, levelForXp, matchReward, seriKey, starScores, starsGrade, weekStart, yolKey, yolView, istanbulDay,
-  type DrillInputs, type DrillName, type Tier, type YolState, type YolView,
+  type DrillInputs, type DrillName, type Tier, type RekorState, type YolState, type YolView,
 } from '@streetborn/economy';
 import {
   ENGINE_VERSION, planMatch, playChance, simulateMatch, skippedDefense,
@@ -11,7 +11,7 @@ import { create } from 'zustand';
 
 import {
   ApiError, blockPlayer, cheerMate, createMahalle as apiCreateMahalle, finishMatch as apiFinish, joinMahalleByCode, joinMahalleById, leaveMahalle as apiLeaveMahalle,
-  acceptOffer as apiAcceptOffer, buyItem as apiBuyItem, buyBoots as apiBuyBoots, buyLife as apiBuyLife, claimHalisaha as apiClaimHalisaha, claimYol as apiClaimYol, careerStatus, equipItem, finishDrill as apiFinishDrill, loadShopToday, refillEnergy, loadTrainingToday, startDrill as apiStartDrill, trainPrivate, loadBlocked, loadCareer, loadMahalle, loadMahalleToday, loadMeydanlar, loadProfile, reportPlayer, unblockPlayer, saveProfile, startMatch as apiStart, storedPlayerId, kariyerDurum, kariyerMasaj, kariyerSec, kariyerTelefon, deleteAccount as apiDeleteAccount, devTool as apiDevTool, type DevAction, ensureSession, syncPurchases,
+  acceptOffer as apiAcceptOffer, buyItem as apiBuyItem, buyBoots as apiBuyBoots, buyLife as apiBuyLife, claimHalisaha as apiClaimHalisaha, claimYol as apiClaimYol, careerStatus, equipItem, finishDrill as apiFinishDrill, loadShopToday, refillEnergy, loadTrainingToday, loadRekorlar, startDrill as apiStartDrill, trainPrivate, loadBlocked, loadCareer, loadMahalle, loadMahalleToday, loadMeydanlar, loadProfile, reportPlayer, unblockPlayer, saveProfile, startMatch as apiStart, storedPlayerId, kariyerDurum, kariyerMasaj, kariyerSec, kariyerTelefon, deleteAccount as apiDeleteAccount, devTool as apiDevTool, type DevAction, ensureSession, syncPurchases,
   type MahalleColor, type MahalleEmblem, type MahalleInfo, type MahalleToday, type Meydanlar, type MatchKind, type ServerStat, type TrainResponse, type Boots, type Profile, type ReportReason, type Career, type CatalogItem, type Choice, type GemGrant, type InjuryKind, type Kariyer, type OwnedItem,
 } from '../net/api.ts';
 import { loadAccount, signOutAll, type Account } from '../net/auth.ts';
@@ -111,7 +111,7 @@ export interface DrillOutcome {
 export const SERVER_STAT: Record<StatKey, ServerStat> = { sut: 'shooting', pas: 'passing', hiz: 'pace', fizik: 'stamina' };
 const STAT_KEY: Record<ServerStat, StatKey> = { shooting: 'sut', passing: 'pas', pace: 'hiz', stamina: 'fizik' };
 export const SERVER_DRILL: Record<DrillKey, DrillName> = { ...SERVER_STAT, omuz: 'defense' };
-const DRILL_KEY: Record<DrillName, DrillKey> = { ...STAT_KEY, defense: 'omuz' };
+export const DRILL_KEY: Record<DrillName, DrillKey> = { ...STAT_KEY, defense: 'omuz' };
 const GRADE_TR = { perfect: 'mukemmel', good: 'iyi', miss: 'kacti' } as const;
 
 interface GameState {
@@ -162,6 +162,9 @@ interface GameState {
   trainStreak: boolean;
   /** The week's antrenman yolu and the training streak; null offline or before it loads. */
   yol: YolView | null;
+  /** The mahalle's drill records; null offline or before they load. */
+  rekorlar: RekorState | null;
+  refreshRekorlar(): Promise<void>;
   /** Today's best stars and the best score ever per mini game, and the boots in use (online). */
   drillStars: Partial<Record<DrillKey, number>>; drillRecords: Partial<Record<DrillKey, number>>; boots: Boots | null;
   /** The mini game being played. */
@@ -443,6 +446,7 @@ export const useGame = create<GameState>()((set, get) => ({
   trainFree: 3,
   trainStreak: false,
   yol: null,
+  rekorlar: null,
   drillStars: {},
   drillRecords: {},
   boots: null,
@@ -494,7 +498,7 @@ export const useGame = create<GameState>()((set, get) => ({
 
   async signedIn() {
     // Whatever was cached belonged to the session before; the server has the truth.
-    set({ mahalle: null, mahalleReady: false, mahalleToday: null, meydanlar: null, career: null, kariyer: null, careerTried: false, kariyerTried: false, account: null, owned: [], halisahaDays: 0, character: null, drillStars: {}, drillRecords: {}, boots: null, drill: null, trainStreak: false, yol: null });
+    set({ mahalle: null, mahalleReady: false, mahalleToday: null, meydanlar: null, career: null, kariyer: null, careerTried: false, kariyerTried: false, account: null, owned: [], halisahaDays: 0, character: null, drillStars: {}, drillRecords: {}, boots: null, drill: null, trainStreak: false, yol: null, rekorlar: null });
     await connect(true);
     await get().refreshMahalle();
     set({ auth: 'in' });
@@ -669,7 +673,7 @@ export const useGame = create<GameState>()((set, get) => ({
       mahalle: null, mahalleReady: false, mahalleToday: null, meydanlar: null, blocked: [], career: null, kariyer: null, careerTried: false, kariyerTried: false, account: null,
       careerNews: null, kariyerNews: null, seasonSummary: null, pendingInvite: null, club: t('club.home'), level: 1, xp: 0, coins: 0, gems: 0,
       stats: { sut: 40, pas: 40, hiz: 40, fizik: 40 }, drillProgress: { sut: 0, pas: 0, hiz: 0, fizik: 0 }, form: [],
-      drillStars: {}, drillRecords: {}, boots: null, drill: null, trainStreak: false, yol: null,
+      drillStars: {}, drillRecords: {}, boots: null, drill: null, trainStreak: false, yol: null, rekorlar: null,
       owned: [], catalog: [], halisahaDays: 0, match: null, post: null,
     });
   },
@@ -927,6 +931,7 @@ export const useGame = create<GameState>()((set, get) => ({
       });
       // The stars move the week's track and the day counts for the streak.
       if (!d.practice || (r.boots && r.boots.usesLeft <= 0)) void get().refreshTraining();
+      void get().refreshRekorlar();
       out = {
         key, score: r.score, stars: r.stars, grade: GRADE_TR[r.grade], ap: r.ap, bootAp: r.bootAp, xp: r.xp,
         ups: r.player.level - s.level, statUp: r.stat ? r.stat.after - r.stat.before : 0, before: r.stat?.before ?? 0, after: r.stat?.after ?? 0,
@@ -1097,6 +1102,15 @@ export const useGame = create<GameState>()((set, get) => ({
       }
       console.warn('lifestyle purchase failed', e);
       return 'error';
+    }
+  },
+
+  async refreshRekorlar() {
+    if (get().mode !== 'online') return;
+    try {
+      set({ rekorlar: await loadRekorlar() });
+    } catch (e) {
+      console.warn('Could not load the mahalle records', e);
     }
   },
 

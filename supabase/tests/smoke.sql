@@ -618,6 +618,25 @@ do $$ declare r jsonb := antrenman_bugun(); begin
 end $$;
 reset role;
 
+-- Mahalle record board: the caller's own rows without a mahalle, nothing for anon.
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000962';
+do $$ declare r jsonb := antrenman_rekorlar(); m jsonb; begin
+  m := r->'members'->0;
+  if r->>'me' <> '00000000-0000-0000-0000-000000000962' or (r->>'week')::date <> lig_week(mahalle_today())
+     or jsonb_array_length(r->'members') <> 1 or m->>'id' <> r->>'me'
+     or (m->'records'->'defense'->>'best')::int <> 9 or (m->'week'->>'defense')::int <> 9 or m->'last' <> '{}'::jsonb then
+    raise exception 'antrenman_rekorlar wrong: %', r;
+  end if;
+  raise notice 'antrenman rekorlar: ok';
+end $$;
+reset role;
+set role anon;
+do $$ begin
+  begin perform antrenman_rekorlar(); raise exception 'should have failed';
+  exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+
 -- Phone events: one answer a day, effects applied once, a cost above the balance refused.
 insert into auth.users values ('00000000-0000-0000-0000-000000000961');
 set role service_role;

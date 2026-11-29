@@ -18,6 +18,7 @@ import { PressableScale } from '../../ui/motion.tsx';
 import { Amount, bootIcon, Bubble, Ico, Segments, Tile, type IconAsset } from '../../ui/sade.tsx';
 import { Star } from '../../ui/drills/common.tsx';
 import { YolStrip } from '../../ui/yol.tsx';
+import { RekorLine, useRekorNotice, weeklyKey } from '../../ui/rekor.tsx';
 import { pitchModels } from '../../ui/drills/Saha3D.tsx';
 import { preloadModels } from '../../ui/Model3D.tsx';
 import { DEFAULT_CHARACTER } from '../../game/character.ts';
@@ -70,7 +71,10 @@ export default function Gelisim() {
   const cost = statSel ? privateCost(g.stats[statSel], tc) : 0;
   const coach = g.career?.contract?.active ? t('train.private.clubCoach') : t('train.private.burak');
 
-  useEffect(() => { if (online) void useGame.getState().refreshTraining(); }, [online]);
+  useEffect(() => { if (online) { void useGame.getState().refreshTraining(); void useGame.getState().refreshRekorlar(); } }, [online]);
+  useRekorNotice();
+  // The drill of the week: the mahalle's weekly record race.
+  const weekly = weeklyKey();
   // The training pitch's models (the match's own files), fetched while the player picks a drill.
   const hero = (g.character ?? DEFAULT_CHARACTER).hero;
   useEffect(() => { const id = setTimeout(() => preloadModels(pitchModels(hero)), 800); return () => clearTimeout(id); }, [hero]);
@@ -123,9 +127,10 @@ export default function Gelisim() {
             <Tile
               key={k} role="radio" selected={on} onPress={() => pick(k)}
               style={{ width: '48%', flexGrow: 1, gap: 4 }}
-              label={`${DRILLS[k].stat} ${g.stats[k]}, ${k === daily ? `${t('daily.tag')}, ` : ''}${t('talim.stars', { n: stars })}, ${t('train.progressA11y', { n: g.drillProgress[k] })}`}
+              label={`${DRILLS[k].stat} ${g.stats[k]}, ${k === daily ? `${t('daily.tag')}, ` : ''}${k === weekly ? `${t('rekor.weekly')}, ` : ''}${t('talim.stars', { n: stars })}, ${t('train.progressA11y', { n: g.drillProgress[k] })}`}
             >
               {k === daily && <View style={{ position: 'absolute', top: 12, right: 12, width: 24, height: 24, borderRadius: 12, backgroundColor: colors.l600, alignItems: 'center', justifyContent: 'center' }}><Icon name="star" size={14} color={colors.ink} /></View>}
+              {k === weekly && <View style={{ position: 'absolute', top: 12, left: 12, width: 24, height: 24, borderRadius: 12, backgroundColor: colors.s3, alignItems: 'center', justifyContent: 'center' }}><Icon name="trophy" size={14} color={colors.l600} /></View>}
               <Ring progress={g.drillProgress[k] / need(k)} size={64}><Ico name={STAT_ICON[k]} size={40} /></Ring>
               <T w={600} size={24} color={flash ? colors.l600 : colors.g100} style={{ marginTop: 4 }}>{g.stats[k]}</T>
               <Caps>{DRILLS[k].stat}</Caps>
@@ -134,7 +139,7 @@ export default function Gelisim() {
         })}
         <Tile
           row role="radio" selected={sel === 'omuz'} onPress={() => pick('omuz')} style={{ width: '100%', minHeight: 64, borderRadius: radius.card }}
-          label={`${DRILLS.omuz.name}, ${DRILLS.omuz.stat}, ${t('talim.prep')}, ${t('talim.stars', { n: g.drillStars.omuz ?? 0 })}`}
+          label={`${DRILLS.omuz.name}, ${DRILLS.omuz.stat}, ${t('talim.prep')}, ${weekly === 'omuz' ? `${t('rekor.weekly')}, ` : ''}${t('talim.stars', { n: g.drillStars.omuz ?? 0 })}`}
         >
           <Ico name="calim" size={40} />
           <View style={{ flex: 1, gap: 2 }}>
@@ -142,6 +147,7 @@ export default function Gelisim() {
             <T w={500} size={13} color={colors.g200}>{DRILLS.omuz.stat} · {t('talim.prep')}</T>
           </View>
           <View style={{ flexDirection: 'row', gap: 4 }}>
+            {weekly === 'omuz' && <Ico name="cup" size={20} style={{ marginRight: 4 }} />}
             {[0, 1, 2].map(i => <Star key={i} size={16} on={i < (g.drillStars.omuz ?? 0)} />)}
           </View>
         </Tile>
@@ -152,6 +158,8 @@ export default function Gelisim() {
         sub={statSel ? t('train.improves', { stat: d.stat }) : t('talim.prep')}
         progress={statSel ? { n: g.drillProgress[statSel], of: need(statSel), next: t('train.nextPoint', { stat: d.stat, n: g.stats[statSel] + 1 }) } : null}
       />
+
+      <RekorLine drill={sel} />
 
       <View style={{ flex: 1 }} />
       {g.trainStreak && (
