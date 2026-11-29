@@ -19,6 +19,7 @@ import {
   type LigSideSettlement,
 } from '../../../packages/economy/src/index.ts';
 import { handle, HttpError, json } from '../_shared/http.ts';
+import { settleMeydanlar } from '../_shared/meydan.ts';
 import { admin, loadEconomyConfig } from '../_shared/supabase.ts';
 
 interface Row {
@@ -89,7 +90,9 @@ Deno.serve(handle(async (req) => {
   if (only) return json({ settled, groups: groups.size });
   const league = await settleLeague(config);
   const formed = await formGroups(config);
-  return json({ settled, groups: groups.size, league, formed });
+  // Challenges from the map close when someone looks; this sweeps the ones nobody opened again.
+  const meydan = await settleMeydanlar(config, null);
+  return json({ settled, groups: groups.size, league, formed, meydan });
 }));
 
 // ---------------------------------------------------------------------------

@@ -11,7 +11,7 @@ export type Policy = { updated: string; intro: string; sections: { title: string
 
 export const PRIVACY: Record<Lang, Policy> = {
   tr: {
-    updated: 'Son güncelleme: 31 Ekim 2026',
+    updated: 'Son güncelleme: 28 Kasım 2026',
     intro: 'StreetBorn bir mobil futbol kariyer oyunu. Bu metin, oyunu oynarken hangi verilerin tutulduğunu, ne için kullanıldığını ve nasıl silebileceğini anlatır.',
     sections: [
       {
@@ -21,7 +21,8 @@ export const PRIVACY: Record<Lang, Policy> = {
           'Oyun verisi: takma adın, karakterinin görünümü, seviyen, yeteneklerin, maçların ve sonuçları, coin ve elmas hareketlerin, kupaların, kulüp sözleşmen, mahalle üyeliğin ve verdiğin tezahüratlar.',
           'Güvenlik: yaptığın ve hakkında yapılan şikayetler, engellediğin oyuncular ve hile kontrolü için tutulan maç kayıtları. Sunucu, giriş ve güvenlik için IP adresini ve tarayıcı ya da cihaz bilgisini teknik kayıtlarda kısa süre tutabilir.',
           'Cihazında kalanlar: oturumun ve ses tercihlerin yalnızca cihazında saklanır.',
-          'Konum, rehber, fotoğraf, kamera, mikrofon ya da reklam kimliği toplamıyoruz.',
+          'Mahallenin haritadaki yeri: mahalle kaptanının listeden seçtiği il ve ilçe. Bu, cihazının konumu değildir; kaptan istediği yeri seçebilir, değiştirebilir ya da mahalleyi haritadan gizleyebilir.',
+          'Cihazının konumunu, rehberini, fotoğraflarını, kamerasını, mikrofonunu ya da reklam kimliğini toplamıyoruz.',
         ],
       },
       {
@@ -34,6 +35,7 @@ export const PRIVACY: Record<Lang, Policy> = {
         title: 'Diğer oyuncular ne görür',
         body: [
           'Takma adın, seviyen, karakterin, mahalle maç puanların ve haftalık derbi skorun mahallendeki oyunculara görünür. E-posta adresini kimse görmez.',
+          'Mahallen haritadaysa adı, arması, seçilen il ve ilçesi, oyuncu sayısı ve ortalama seviyesi diğer oyunculara görünür. Kadrodaki takma adlar ve seviyeler de görünür; aramayı kapatan oyuncuların adı gösterilmez. Kaptan mahalleyi haritadan gizleyebilir.',
         ],
       },
       {
@@ -59,7 +61,7 @@ export const PRIVACY: Record<Lang, Policy> = {
     ],
   },
   en: {
-    updated: 'Last updated: 31 October 2026',
+    updated: 'Last updated: 28 November 2026',
     intro: 'StreetBorn is a mobile football career game. This page explains what data the game keeps while you play, what it is for, and how to delete it.',
     sections: [
       {
@@ -69,7 +71,8 @@ export const PRIVACY: Record<Lang, Policy> = {
           'Game data: your nickname, how your character looks, your level, skills, matches and results, coin and gem history, trophies, club contract, mahalle membership and the cheers you give.',
           'Safety: reports you make and reports about you, players you block, and match records kept to check for cheating. For sign-in and security, the server may briefly keep your IP address and browser or device details in its technical logs.',
           'On your device only: your session and sound settings.',
-          'We do not collect your location, contacts, photos, camera, microphone or advertising ID.',
+          'Your mahalle’s place on the map: the province and district its captain picks from a list. This is not your device’s location; the captain can pick any place, change it, or hide the mahalle from the map.',
+          'We do not collect your device’s location, contacts, photos, camera, microphone or advertising ID.',
         ],
       },
       {
@@ -82,6 +85,7 @@ export const PRIVACY: Record<Lang, Policy> = {
         title: 'What other players see',
         body: [
           'Your nickname, level, character, mahalle match points and weekly derby score are visible to the players in your mahalle. Nobody sees your email address.',
+          'If your mahalle is on the map, its name, crest, chosen province and district, number of players and average level are visible to other players. So are the nicknames and levels in its squad; players who turned search off are not named. The captain can hide the mahalle from the map.',
         ],
       },
       {

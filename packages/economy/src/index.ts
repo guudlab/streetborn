@@ -211,3 +211,19 @@ export {
   type LifeGroup,
   type LifeShowcase,
 } from './yasam.ts';
+export { ILLER, IL_DISI, ilAdi, yerGecerli, type Il } from './yerler.ts';
+export {
+  HARITA_CENTER,
+  HARITA_MAX_PINS,
+  HARITA_SCOPES,
+  haritaAlan,
+  haritaBot,
+  haritaBots,
+  haritaLayout,
+  haritaScopes,
+  settleMeydan,
+  type HaritaBot,
+  type HaritaPin,
+  type HaritaScope,
+  type MeydanSettlement,
+} from './harita.ts';

@@ -918,3 +918,150 @@ do $$ begin
   raise notice 'yasam rls: ok';
 end $$;
 reset role;
+
+-- Mahalle map and challenges: the captain's place, the scopes, hiding, one challenge a day,
+-- one challenger at a time, matches that pay like energy matches, respect-only settlement.
+reset role;
+insert into auth.users select ('00000000-0000-0000-0000-0000000007' || lpad(g::text, 2, '0'))::uuid from generate_series(1, 5) g;
+insert into players (id, nick) select ('00000000-0000-0000-0000-0000000007' || lpad(g::text, 2, '0'))::uuid, 'H' || g from generate_series(1, 5) g
+  on conflict do nothing;
+set role service_role;
+do $$
+declare
+  a1 constant uuid := '00000000-0000-0000-0000-000000000701';
+  a2 constant uuid := '00000000-0000-0000-0000-000000000702';
+  b1 constant uuid := '00000000-0000-0000-0000-000000000703';
+  c1 constant uuid := '00000000-0000-0000-0000-000000000704';
+  x1 constant uuid := '00000000-0000-0000-0000-000000000705';
+  ma uuid; mb uuid; mc uuid; mt uuid; m1 uuid; m2 uuid;
+  r jsonb;
+  respect0 integer;
+  coin0 bigint;
+  bot constant jsonb := '{"key":"ilce:34:Kadıköy#0","name":"Çınar Mahallesi","emblem":"circle","color":"teal","level":2}';
+begin
+  select id into ma from create_mahalle(a1, 'Harita A', 'shield', 'lime', false);
+  perform join_mahalle(a2, (select code from mahalle where id = ma), null);
+  select id into mb from create_mahalle(b1, 'Harita B', 'circle', 'blue', false);
+  select id into mc from create_mahalle(c1, 'Harita C', 'diamond', 'red', false);
+
+  begin perform mahalle_yer(a2, 34::smallint, 'Kadıköy', 30); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_captain' then raise; end if; end;
+  begin perform meydan_ac(a1, mb, null, 24, 7); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'no_place' then raise; end if; end;
+  perform mahalle_yer(a1, 34::smallint, 'Kadıköy', 30);
+  perform mahalle_yer(a1, 34::smallint, 'Kadıköy', 30);
+  begin perform mahalle_yer(a1, 34::smallint, 'Beşiktaş', 30); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'too_soon' then raise; end if; end;
+  -- A mahalle that is not on the map cannot be challenged.
+  begin perform meydan_ac(a1, mb, null, 24, 7); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_found' then raise; end if; end;
+  perform mahalle_yer(b1, 34::smallint, 'Kadıköy', 30);
+  perform mahalle_yer(c1, 34::smallint, 'Üsküdar', 30);
+
+  r := harita_oku(a1, 'ilce', 12, 7);
+  if jsonb_array_length(r->'list') <> 1 or (r->'list'->0->>'id')::uuid <> mb then raise exception 'district scope wrong: %', r->'list'; end if;
+  if (r->'mahalle'->>'captain')::boolean is not true or (harita_oku(a2, 'ilce', 12, 7)->'mahalle'->>'captain')::boolean then raise exception 'captain flag wrong'; end if;
+  if jsonb_array_length(harita_oku(a1, 'il', 12, 7)->'list') <> 2 then raise exception 'province scope wrong'; end if;
+  if jsonb_array_length(harita_oku(a1, 'tum', 12, 7)->'list') <> 2 then raise exception 'all scope wrong'; end if;
+  if jsonb_array_length(harita_oku(x1, 'tum', 12, 7)->'list') is not null then raise exception 'a player without a mahalle sees the map'; end if;
+  perform mahalle_gizle(c1, true);
+  if jsonb_array_length(harita_oku(a1, 'il', 12, 7)->'list') <> 1 then raise exception 'hidden mahalle listed'; end if;
+  begin perform harita_kadro(a1, mc); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_found' then raise; end if; end;
+  begin perform meydan_ac(a1, mc, null, 24, 7); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_found' then raise; end if; end;
+  perform mahalle_gizle(c1, false);
+  if jsonb_array_length(harita_kadro(a1, mb)->'members') <> 1 then raise exception 'squad wrong'; end if;
+  -- A blocked player is counted, not named.
+  insert into blocks (blocker_id, blocked_id) values (b1, a1);
+  r := harita_kadro(a1, mb);
+  if jsonb_array_length(r->'members') <> 0 or (r->>'hidden')::int <> 1 then raise exception 'blocked player named: %', r; end if;
+  delete from blocks where blocker_id = b1;
+  raise notice 'mahalle map: ok';
+
+  mt := meydan_ac(a2, mb, null, 24, 7);
+  begin perform meydan_ac(a1, mc, null, 24, 7); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'too_many' then raise; end if; end;
+  begin perform meydan_ac(c1, mb, null, 24, 7); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'busy' then raise; end if; end;
+  if (harita_oku(c1, 'il', 12, 7)->'list' @> jsonb_build_array(jsonb_build_object('id', mb, 'busy', true))) is not true then raise exception 'busy flag missing'; end if;
+
+  m1 := begin_meydan_match(a1,0,4::smallint,now(),2::smallint,1,3::smallint,40::smallint,40::smallint,40::smallint,40::smallint,now()+interval '20 min', mt);
+  begin perform begin_meydan_match(a1,1,3::smallint,now(),2::smallint,1,3::smallint,40::smallint,40::smallint,40::smallint,40::smallint,now()+interval '20 min', mt); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'already_played' then raise; end if; end;
+  begin perform begin_meydan_match(c1,0,4::smallint,now(),2::smallint,1,3::smallint,40::smallint,40::smallint,40::smallint,40::smallint,now()+interval '20 min', mt); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_member' then raise; end if; end;
+  begin perform begin_meydan_match(x1,0,4::smallint,now(),2::smallint,1,3::smallint,40::smallint,40::smallint,40::smallint,40::smallint,now()+interval '20 min', mt); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_member' then raise; end if; end;
+  perform finish_match(m1, a1, 4::smallint,3::smallint,2::smallint,1::smallint,3::smallint,1::smallint,75::smallint,90000,'[]'::jsonb,'{}',50,10,1);
+  m2 := begin_meydan_match(b1,0,4::smallint,now(),2::smallint,2,3::smallint,40::smallint,40::smallint,40::smallint,40::smallint,now()+interval '20 min', mt);
+  perform finish_match(m2, b1, 4::smallint,3::smallint,1::smallint,0::smallint,1::smallint,2::smallint,60::smallint,90000,'[]'::jsonb,'{}',30,10,1);
+  if (select count(*) from meydan_katki where meydan_id = mt) <> 2
+     or (select side from meydan_katki where player_id = a1) <> 0 or (select side from meydan_katki where player_id = b1) <> 1 then
+    raise exception 'challenge contributions wrong';
+  end if;
+  -- A challenge match is an energy match for the economy: its coin counts in the daily cap.
+  if match_coin_today(a1) <> 50 then raise exception 'challenge match not in the cap: %', match_coin_today(a1); end if;
+
+  r := meydan_durum(b1);
+  if (r->'gelen'->>'id')::uuid <> mt or r->'giden' <> 'null'::jsonb or (r->'gelen'->>'played')::boolean is not true
+     or r->'gelen'->'evHalf' <> '[3, 1, 1]'::jsonb or r->'gelen'->'rakipHalf' <> '[1, 2, 1]'::jsonb then
+    raise exception 'challenge read wrong: %', r;
+  end if;
+  if (meydan_durum(a2)->'giden'->>'played')::boolean then raise exception 'played flag wrong'; end if;
+
+  if jsonb_array_length(meydan_to_settle(null, 10)) <> 0 then raise exception 'open challenge offered for settlement'; end if;
+  if settle_meydan(mt, 9::smallint, 0::smallint, '{}', '[]') then raise exception 'open challenge settled'; end if;
+  update meydan set ends_at = now() - interval '1 minute' where id = mt;
+  begin perform begin_meydan_match(a2,0,4::smallint,now(),2::smallint,1,3::smallint,40::smallint,40::smallint,40::smallint,40::smallint,now()+interval '20 min', mt); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_found' then raise; end if; end;
+  r := meydan_to_settle(ma, 10);
+  if jsonb_array_length(r) <> 1 or jsonb_array_length(r->0->'home') <> 1 or jsonb_array_length(r->0->'away') <> 1 then raise exception 'settlement input wrong: %', r; end if;
+  if jsonb_array_length(meydan_to_settle(mc, 10)) <> 0 then raise exception 'another mahalle offered the challenge'; end if;
+
+  select respect into respect0 from players where id = a1;
+  select coin into coin0 from wallets where player_id = a1;
+  if not settle_meydan(mt, 5::smallint, 3::smallint, '{"home":[4,2],"away":[1,1]}',
+       jsonb_build_array(jsonb_build_object('player', a1, 'respect', 2), jsonb_build_object('player', x1, 'respect', 50))) then
+    raise exception 'challenge not settled';
+  end if;
+  if settle_meydan(mt, 0::smallint, 9::smallint, '{}', jsonb_build_array(jsonb_build_object('player', a1, 'respect', 99))) then raise exception 'challenge settled twice'; end if;
+  if (select respect from players where id = a1) <> respect0 + 2 then raise exception 'respect not paid once'; end if;
+  if (select respect from players where id = x1) <> 0 then raise exception 'respect paid to a player who did not play'; end if;
+  if (select coin from wallets where player_id = a1) <> coin0 then raise exception 'a challenge paid coin'; end if;
+  if meydan_karne(ma, mb) <> '[1, 0, 0]'::jsonb or meydan_karne(mb, ma) <> '[0, 0, 1]'::jsonb then raise exception 'record wrong'; end if;
+  if (meydan_durum(a1)->'giden'->>'homeGoals')::int <> 5 then raise exception 'closed challenge not shown'; end if;
+
+  -- The next day: the same pair has to wait, a bot is free.
+  update meydan set day = day - 1 where id = mt;
+  begin perform meydan_ac(a1, mb, null, 24, 7); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'recent' then raise; end if; end;
+  begin perform meydan_ac(b1, ma, null, 24, 7); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'recent' then raise; end if; end;
+  mt := meydan_ac(a1, null, bot, 24, 7);
+  if (select rakip->>'bot' from meydan where id = mt) <> 'true' or (select rakip_id from meydan where id = mt) is not null then raise exception 'bot challenge wrong'; end if;
+  if not (harita_oku(a1, 'ilce', 12, 7)->'botRecent' ? 'ilce:34:Kadıköy#0') then raise exception 'bot rematch flag missing'; end if;
+  raise notice 'meydan: ok';
+end $$;
+reset role;
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000701';
+do $$ begin
+  if (select count(*) from meydan) <> 0 or (select count(*) from meydan_katki) <> 0 then raise exception 'RLS leak: challenge tables readable'; end if;
+  if (harita_sayim(34::smallint)->>'Kadıköy')::int <> 2 or (harita_sayim()->>'34')::int <> 3 then raise exception 'place counts wrong: %', harita_sayim(34::smallint); end if;
+  if (mahalle_overview()->>'il')::int <> 34 or mahalle_overview()->>'ilce' <> 'Kadıköy' then raise exception 'overview place missing'; end if;
+  begin perform harita_oku('00000000-0000-0000-0000-000000000701', 'tum', 12, 7); raise exception 'should have failed';
+  exception when insufficient_privilege then null; end;
+  begin perform mahalle_yer('00000000-0000-0000-0000-000000000701', 6::smallint, 'Çankaya', 0); raise exception 'should have failed';
+  exception when insufficient_privilege then null; end;
+  begin perform meydan_ac('00000000-0000-0000-0000-000000000701', null, '{"key":"x#0","name":"X","emblem":"circle","color":"teal","level":1}', 24, 0); raise exception 'should have failed';
+  exception when insufficient_privilege then null; end;
+  begin perform settle_meydan(gen_random_uuid(), 0::smallint, 0::smallint, '{}', '[]'); raise exception 'should have failed';
+  exception when insufficient_privilege then null; end;
+  -- No policy: a direct write reaches no row (or is refused outright).
+  begin
+    update mahalle set il = 1;
+    if found then raise exception 'RLS leak: mahalle writable directly'; end if;
+  exception when insufficient_privilege then null; end;
+  raise notice 'mahalle map rls: ok';
+end $$;
+reset role;

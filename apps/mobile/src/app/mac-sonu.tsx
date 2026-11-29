@@ -150,6 +150,7 @@ export default function MacSonu() {
       </View>
 
       {r.kind === 'mahalle' && <T w={500} size={13} color={colors.g200} style={{ textAlign: 'center' }}>{t('post.mahalleShort')}</T>}
+      {r.kind === 'meydan' && <T w={500} size={13} color={colors.g200} style={{ textAlign: 'center' }}>{t('post.meydanShort')}</T>}
       {r.kind === 'trial' && (
         <T w={600} size={15} color={r.trialPassed ? colors.l500 : colors.g200} style={{ textAlign: 'center' }}>{r.trialPassed ? t('post.trialPassed') : t('post.trialFailed')}</T>
       )}
@@ -170,7 +171,8 @@ export default function MacSonu() {
         )}
         {r.scout
           ? <Ghost onPress={() => router.replace('/')}>{t('post.home')}</Ghost>
-          : <Cta onPress={() => router.replace('/')}>{t('common.continue')}</Cta>}
+          // A challenge match was started from the challenge screen: go back to its score.
+          : <Cta onPress={() => { if (r.kind === 'meydan' && router.canGoBack()) router.back(); else router.replace('/'); }}>{t('common.continue')}</Cta>}
       </View>
     </ScrollView>
     {from && !still && <CurrencyFly icon="coin" from={from} to={{ x: width - 46, y: insets.top + 48 }} count={FLY_COINS} onLanded={coinLanded} />}

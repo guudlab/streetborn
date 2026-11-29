@@ -1,7 +1,18 @@
 // Create, join and leave a mahalle. The SQL functions do the real work under row
 // locks; this function checks names and maps their error codes to HTTP statuses.
-import { checkName, levelForXp } from '../../../packages/economy/src/index.ts';
+import {
+  checkName,
+  HARITA_MAX_PINS,
+  haritaAlan,
+  haritaBot,
+  haritaBots,
+  haritaScopes,
+  levelForXp,
+  yerGecerli,
+  type HaritaScope,
+} from '../../../packages/economy/src/index.ts';
 import { handle, HttpError, json } from '../_shared/http.ts';
+import { settleMeydanlar } from '../_shared/meydan.ts';
 import { admin, loadEconomyConfig, requirePlayer } from '../_shared/supabase.ts';
 
 const EMBLEMS = ['shield', 'circle', 'diamond'];
@@ -13,7 +24,27 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SQL_ERRORS: Record<string, number> = {
   already_member: 409, not_found: 404, full: 409, not_open: 403,
   not_member: 403, not_played: 409, self: 400, too_many: 429, already_cheered: 409, blocked: 403,
+  not_captain: 403, too_soon: 409, no_place: 409, busy: 409, recent: 409,
 };
+
+interface HaritaRead {
+  mahalle: { id: string; il: number | null; ilce: string | null; gizli: boolean; captain: boolean; yerAt: string | null; level: number };
+  list: { id: string; name: string }[];
+  botRecords: Record<string, [number, number, number]>;
+  botRecent: string[];
+}
+
+/** The caller's mahalle's challenges, after closing any whose window has ended. */
+async function meydanDurum(playerId: string, config: Awaited<ReturnType<typeof loadEconomyConfig>>) {
+  const { data: membership, error: membershipError } = await admin
+    .from('mahalle_uye').select('mahalle_id').eq('player_id', playerId).maybeSingle();
+  if (membershipError) throw membershipError;
+  if (!membership) throw new HttpError(403, 'not_member');
+  await settleMeydanlar(config, membership.mahalle_id);
+  const { data, error } = await admin.rpc('meydan_durum', { p_player: playerId });
+  if (error) throw error;
+  return data;
+}
 
 function fail(error: { message: string } | null) {
   if (!error) return;
@@ -87,6 +118,84 @@ Deno.serve(handle(async (req) => {
       if (!UUID.test(to)) throw new HttpError(400, 'bad_block');
       fail((await admin.rpc(body.action === 'block' ? 'block_player' : 'unblock_player', { p_from: playerId, p_to: to })).error);
       return json({ ok: true });
+    }
+    case 'yer': {
+      // The captain places the mahalle: a province and one of its districts from the list, never a device location.
+      const il = body.il;
+      const ilce = typeof body.ilce === 'string' ? body.ilce : '';
+      if (typeof il !== 'number' || !yerGecerli(il, ilce)) throw new HttpError(400, 'bad_place');
+      const config = await loadEconomyConfig();
+      fail((await admin.rpc('mahalle_yer', { p_player: playerId, p_il: il, p_ilce: ilce, p_cooldown_days: config.mahalle.yerChangeDays })).error);
+      return json({ ok: true });
+    }
+    case 'gizle': {
+      fail((await admin.rpc('mahalle_gizle', { p_player: playerId, p_gizli: body.gizli === true })).error);
+      return json({ ok: true });
+    }
+    case 'harita': {
+      const config = await loadEconomyConfig();
+      const meydan = await meydanDurum(playerId, config);
+      const scope = body.scope as HaritaScope;
+      const read = async (sc: HaritaScope) => {
+        const { data, error } = await admin.rpc('harita_oku', {
+          p_player: playerId, p_scope: sc, p_limit: HARITA_MAX_PINS, p_rematch_days: config.mahalle.meydanRematchDays,
+        });
+        if (error) throw error;
+        return data as HaritaRead;
+      };
+      let data = await read(['ilce', 'il', 'tum'].includes(scope) ? scope : 'ilce');
+      const me = data.mahalle;
+      if (me.il === null || me.ilce === null) return json({ mahalle: me, scope: null, scopes: [], list: [], meydan });
+      const scopes = haritaScopes(me.il);
+      const used = scopes.includes(scope) ? scope : scopes[0]!;
+      if (used !== scope && used !== 'ilce') data = await read(used);
+      // Bot mahalleler keep the map alive while an area has few real ones.
+      const need = Math.max(0, Math.min(config.mahalle.haritaMinPins, HARITA_MAX_PINS) - data.list.length);
+      const bots = haritaBots(haritaAlan(used, me.il, me.ilce), need, me.level, data.list.map((m) => m.name)).map((b) => ({
+        id: b.key, name: b.name, emblem: b.emblem, color: b.color, il: me.il, ilce: used === 'ilce' ? me.ilce : null,
+        level: b.level, members: null, bot: true, busy: false,
+        recent: data.botRecent.includes(b.key), record: data.botRecords[b.key] ?? [0, 0, 0],
+      }));
+      return json({ mahalle: me, scope: used, scopes, list: [...data.list, ...bots], meydan });
+    }
+    case 'kadro': {
+      const id = typeof body.id === 'string' ? body.id : '';
+      if (!UUID.test(id)) throw new HttpError(400, 'bad_id');
+      const { data, error } = await admin.rpc('harita_kadro', { p_from: playerId, p_id: id });
+      fail(error);
+      return json(data);
+    }
+    case 'meydanlar': {
+      return json(await meydanDurum(playerId, await loadEconomyConfig()));
+    }
+    case 'meydan': {
+      // Challenge a mahalle on the map (`id`) or one of the area's bots (`bot`: its key).
+      const config = await loadEconomyConfig();
+      const id = typeof body.id === 'string' ? body.id : '';
+      const key = typeof body.bot === 'string' ? body.bot : '';
+      let bot: Record<string, unknown> | null = null;
+      if (!UUID.test(id)) {
+        // The key has to be a bot of an area the caller's mahalle can see; its level follows the caller's.
+        const { data: mine, error: mineError } = await admin.rpc('harita_oku', {
+          p_player: playerId, p_scope: 'ilce', p_limit: 1, p_rematch_days: config.mahalle.meydanRematchDays,
+        });
+        if (mineError) throw mineError;
+        const me = (mine as HaritaRead | null)?.mahalle;
+        if (!me) throw new HttpError(403, 'not_member');
+        if (me.il === null || me.ilce === null) throw new HttpError(409, 'no_place');
+        const areas = haritaScopes(me.il).map((sc) => haritaAlan(sc, me.il!, me.ilce!));
+        const found = areas.some((a) => key.startsWith(`${a}#`)) ? haritaBot(key, me.level) : null;
+        if (!found) throw new HttpError(404, 'not_found');
+        bot = { ...found };
+      }
+      const { data, error } = await admin.rpc('meydan_ac', {
+        p_player: playerId, p_rakip: bot ? null : id, p_bot: bot,
+        p_hours: config.mahalle.meydanHours, p_rematch_days: config.mahalle.meydanRematchDays,
+      });
+      // Lost a race for the one open place: the same answer as the check inside.
+      if (error?.code === '23505') throw new HttpError(409, error.message.includes('gelen') ? 'busy' : 'too_many');
+      fail(error);
+      return json({ ok: true, id: data });
     }
     default:
       throw new HttpError(400, 'bad_action');

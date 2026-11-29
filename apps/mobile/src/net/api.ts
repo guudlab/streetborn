@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { DrillInputs, DrillName, Tier } from '@streetborn/economy';
+import type { DrillInputs, DrillName, HaritaScope, Tier } from '@streetborn/economy';
 import { ENGINE_VERSION, type ChanceInput, type MatchResult, type MatchSetup } from '@streetborn/engine';
 
 import type { Character } from '../game/character.ts';
@@ -115,9 +115,13 @@ async function call<T>(name: string, body?: unknown): Promise<T> {
   return data as T;
 }
 
-export type MatchKind = 'energy' | 'mahalle' | 'league' | 'trial';
-/** `engine` is the newest engine this build plays; older builds leave it out and get engine 3. */
-export const startMatch = (kind: MatchKind = 'energy', offerId?: string) => call<Ticket>('match-start', { kind, offerId, engine: ENGINE_VERSION });
+export type MatchKind = 'energy' | 'mahalle' | 'league' | 'trial' | 'meydan';
+/**
+ * `engine` is the newest engine this build plays; older builds leave it out and get engine 3.
+ * `refId` is the trial offer of a trial match or the challenge of a meydan match.
+ */
+export const startMatch = (kind: MatchKind = 'energy', refId?: string) =>
+  call<Ticket>('match-start', { kind, ...(kind === 'meydan' ? { meydanId: refId } : { offerId: refId }), engine: ENGINE_VERSION });
 export const finishMatch = (matchId: string, inputs: ChanceInput[], durationMs: number) =>
   call<FinishResponse>('match-finish', { matchId, inputs, durationMs });
 
@@ -128,6 +132,8 @@ export interface MahalleMember { playerId: string; nick: string | null; level: n
 export interface MahalleInfo {
   id: string; name: string; emblem: MahalleEmblem; color: MahalleColor; code: string; isOpen: boolean;
   captainId: string | null; members: MahalleMember[];
+  /** The mahalle's place on the map (plate number, 0 outside Türkiye; district), null until the captain picks. */
+  il?: number | null; ilce?: string | null; haritaGizli?: boolean;
 }
 export interface MahallePreview {
   id: string; name: string; emblem: MahalleEmblem; color: MahalleColor; memberCount: number; captainNick: string | null;
@@ -208,6 +214,59 @@ export async function loadMahalleToday(): Promise<MahalleToday | null> {
   const { data, error } = await supabase.rpc('mahalle_bugun');
   if (error) throw new ApiError(error.message);
   return (data as MahalleToday | null) ?? null;
+}
+
+/* ---------- Map ("Çevre") and challenges ("meydan okuma") ---------- */
+
+/** One side of a challenge, frozen when it was opened. */
+export interface MeydanSide { name: string; emblem: MahalleEmblem; color: MahalleColor; level: number; bot: boolean }
+export interface Meydan {
+  id: string; status: 'open' | 'closed'; openedAt: string; endsAt: string;
+  /** `ev` is the challenger (the home side of the score). */
+  ev: MeydanSide; rakip: MeydanSide; evId: string; rakipId: string | null;
+  homeGoals: number | null; awayGoals: number | null;
+  detail: { home: [number, number]; away: [number, number] } | null;
+  /** Live: [goals for, goals against, players] of each side's own matches so far. */
+  evHalf: [number, number, number]; rakipHalf: [number, number, number];
+  /** The caller has finished a match of this challenge. */
+  played: boolean;
+}
+export interface Meydanlar { mahalleId: string; giden: Meydan | null; gelen: Meydan | null; openedToday: boolean }
+
+export interface HaritaMahalle {
+  /** A mahalle id, or the key of a bot. */
+  id: string; name: string; emblem: MahalleEmblem; color: MahalleColor;
+  il: number | null; ilce: string | null; level: number;
+  /** Null for a bot. */
+  members: number | null; bot: boolean;
+  /** Already has a challenger. */
+  busy: boolean;
+  /** Met our mahalle in the last days; cannot be challenged again yet. */
+  recent: boolean;
+  /** Our [won, drawn, lost] against it. */
+  record: [number, number, number];
+}
+export interface Harita {
+  mahalle: { id: string; il: number | null; ilce: string | null; gizli: boolean; captain: boolean; yerAt: string | null; level: number };
+  scope: HaritaScope | null; scopes: HaritaScope[];
+  list: HaritaMahalle[];
+  meydan: Meydanlar;
+}
+export interface HaritaKadro { id: string; name: string; members: { playerId: string; nick: string | null; level: number; captain: boolean }[]; hidden: number }
+
+export const loadHarita = (scope?: HaritaScope) => call<Harita>('mahalle', { action: 'harita', scope });
+export const loadKadro = (id: string) => call<HaritaKadro>('mahalle', { action: 'kadro', id });
+export const loadMeydanlar = () => call<Meydanlar>('mahalle', { action: 'meydanlar' });
+export const openMeydan = (target: { id: string } | { bot: string }) => call<{ ok: true; id: string }>('mahalle', { action: 'meydan', ...target });
+export const setMahalleYer = (il: number, ilce: string) => call<{ ok: true }>('mahalle', { action: 'yer', il, ilce });
+export const setMahalleGizli = (gizli: boolean) => call<{ ok: true }>('mahalle', { action: 'gizle', gizli });
+/** Visible mahalleler per district of a province, or per province without one. Counts only. */
+export async function loadYerSayim(il?: number): Promise<Record<string, number>> {
+  await ensureSession();
+  const supabase = await client();
+  const { data, error } = await supabase.rpc('harita_sayim', il === undefined ? {} : { p_il: il });
+  if (error) throw error;
+  return (data as Record<string, number> | null) ?? {};
 }
 
 export const cheerMate = (to: string, phrase: number) => call<{ ok: true }>('mahalle', { action: 'cheer', to, phrase });
