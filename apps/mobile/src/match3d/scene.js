@@ -367,12 +367,25 @@ export function createMatch(env) {
       if (tg.pop >= 0) { // hit: it bursts outward and is gone
         tg.pop += rdt / 0.28; tg.m.scale.setScalar(r * (1 + tg.pop * 0.7)); tg.m.material.opacity = Math.max(0, 1 - tg.pop);
         if (tg.pop >= 1) { tg.d = null; tg.m.visible = false; }
-      } else tg.m.scale.setScalar(r * (1 + Math.sin(time * 4 + tg.m.position.x) * 0.04));
+      } else tg.m.scale.setScalar(r * (1.01 + Math.sin(time * 4 + tg.m.position.x) * 0.02));   // the drawn edge stays at the size the rules use
     }
   }
-  /** The ball is at the goal plane: the target it hit bursts. */
+  // Where a ball that hit nothing crossed the plane of the targets: a ring its own size that
+  // stays a moment, so the eye can check the miss against the target.
+  const ballMark = new THREE.Mesh(new THREE.RingGeometry(BALL_R * 0.8, BALL_R * 1.05, 32), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, toneMapped: false, depthTest: false, depthWrite: false, side: THREE.DoubleSide }));
+  ballMark.renderOrder = 10; ballMark.visible = false; scene.add(ballMark);
+  function updateBallMark(rdt) {
+    if (!ballMark.visible) return;
+    ballMark.material.opacity -= rdt / 0.9;
+    if (ballMark.material.opacity <= 0) ballMark.visible = false;
+  }
+  /** The ball is at the goal plane: the target it hit bursts, or it leaves its mark. */
   function drillLand() {
-    const h = S.drillShot; if (!h || h.hit === null || h.hit === undefined) return;
+    const h = S.drillShot; if (!h) return;
+    if (h.hit === null || h.hit === undefined) {
+      if (flight.outcome === 'goal') { ballMark.position.set(flight.p1.x, flight.p1.y, GOAL_Z - 0.04); ballMark.material.opacity = 0.9; ballMark.visible = true; }
+      return;
+    }
     const tg = targets[h.hit]; if (tg && tg.d) tg.pop = 0;
     burst(ballHolder.position.clone(), h.gold ? 150 : 70, 3);
     shake = reduced ? 0 : h.combo >= 3 ? 0.14 : 0.06; buzz(h.combo >= 3 ? [20, 30, 40] : 18);
@@ -594,7 +607,7 @@ export function createMatch(env) {
 
   // -------------------------------------------------------------- moment state
   const S = { phase: 'menu', t: 0, shots: 0, freekicks: 0, defenses: 0, marks: 0, first: true };
-  const flight = { active: false, u: 0, D: 0.6, p0: V(), c: V(), p1: V(), vel: V(), mode: 'curve', outcome: null, resolved: false, spin: V(), held: false, by: 'us' };
+  const flight = { active: false, u: 0, D: 0.6, p0: V(), c: V(), p1: V(), vel: V(), at: V(), mode: 'curve', outcome: null, resolved: false, spin: V(), held: false, by: 'us' };
   const shot = { B0: V(), dir: V(), right: V(), R: V(), start: V(), ctrl: V(), yaw: 0 };
   const setPhase = (p) => { S.phase = p; on.phase(p); };
   const done = () => { if (S.phase !== 'done') { setPhase('done'); on.done(); } };
@@ -617,7 +630,7 @@ export function createMatch(env) {
   }
   function resetScene() {
     flight.active = false; flight.held = false; flight.resolved = false; trailPts.length = 0; trailFade = 1;
-    slowTimer = 0; worldScale = 1; reticle.visible = false; cue.material.opacity = 0; net.amp = 0; net.vel = 0;
+    slowTimer = 0; worldScale = 1; reticle.visible = false; ballMark.visible = false; cue.material.opacity = 0; net.amp = 0; net.vel = 0;
     ball.rotation.set(0, 0, 0); D.active = false; P.active = false; S.star = null;
     mates.forEach((x) => { x.m.visible = false; x.feet.reset(); }); mateRings.forEach((r) => (r.visible = false)); markRing.visible = false;
     wall.forEach((x) => (x.m.visible = false)); S.wall = false; S.passFrom = null;
@@ -857,10 +870,12 @@ export function createMatch(env) {
     flight.outcome = outcome; flight.q = q; flight.by = by; flight.power = power;
     const dist = from.distanceTo(V(target.x, target.y, GOAL_Z));
     const D = lerp(0.95, 0.5, clamp(power, 0, 1)) * (q === 'weak' ? 1.15 : 1) * (dist / 7.5) ** 0.8;
-    flight.D = D; flight.u = 0; flight.mode = 'curve'; flight.resolved = false; flight.held = false;
+    flight.D = D; flight.u = 0; flight.mode = 'curve'; flight.resolved = false; flight.held = false; flight.through = false;
     flight.p0.copy(from); flight.p1.set(target.x, target.y, GOAL_Z);
     // a drawn shot bends the way the stroke bowed; otherwise a little either way
-    const curl = (drawn === undefined || drawn === null ? (Math.random() - 0.5) * 0.8 : drawn) + Math.sign(target.x - from.x) * 0.25;
+    // target practice: the bend is for show, so it is a small one. A ball that swings across a ring and lands beside it reads as a hit
+    const curl = S.drill && S.drill.targets ? (drawn || 0) * 0.4
+      : (drawn === undefined || drawn === null ? (Math.random() - 0.5) * 0.8 : drawn) + Math.sign(target.x - from.x) * 0.25;
     flight.c.copy(from).lerp(flight.p1, 0.5); flight.c.x += curl; flight.c.y = Math.max(target.y, 0.3) * 0.55 + 0.35 + (q === 'over' ? 0.6 : 0);
     if (S.wall && by === 'us') { // over the wall: high enough where the curve passes it
       const u = S.wallFrac, need = (WALL_H - (1 - u) ** 2 * flight.p0.y - u * u * flight.p1.y) / (2 * u * (1 - u));
@@ -1515,7 +1530,7 @@ export function createMatch(env) {
     if (flight.mode === 'curve') {
       flight.u += dt / flight.D;
       const u = Math.min(flight.u, 1); bez(u, pos);
-      if (!slowTimer && (S.drill ? S.drillShot && (S.drillShot.near || S.drillShot.gold) : flight.outcome === 'goal' || flight.outcome === 'save') && pos.z > GOAL_Z - 2.2 && !reduced) slowTimer = S.drill ? 0.35 : 0.55;
+      if (!slowTimer && (S.drill ? S.drillShot && (S.drillShot.near || S.drillShot.gold) : flight.outcome === 'goal' || flight.outcome === 'save') && pos.z > GOAL_Z - (S.drill ? 0.9 : 2.2) && !reduced) slowTimer = S.drill ? 0.35 : 0.55;
       const hands = keeper.handsWorld();
       if (flight.outcome === 'save' && (pos.distanceTo(hands) < 0.3 || pos.z >= GOAL_Z - 0.4)) {
         flight.mode = 'free'; bezD(u, flight.vel).multiplyScalar(1 / flight.D);
@@ -1525,12 +1540,25 @@ export function createMatch(env) {
       } else if (flight.u >= 1) {
         bezD(1, flight.vel).multiplyScalar(1 / flight.D);
         flight.mode = 'free';
-        if (S.drill) drillLand();
+        if (S.drill) { drillLand(); flight.through = !!S.drill.targets && flight.outcome === 'goal'; flight.at.copy(pos); }
         if (flight.outcome === 'post') { flight.vel.z *= -0.45; flight.vel.x *= -0.6; flight.vel.y = 1.5; resolve('post'); }
         else if (flight.outcome === 'miss') resolve('miss');
       }
     } else {
       flight.vel.y -= 9.8 * dt; pos.addScaledVector(flight.vel, dt);
+      // target practice: from the targets to the net the ball stays on the camera's line through
+      // the point where it crossed their plane, and the net holds it there. Seen from behind the
+      // shooter, a ball flying on into the goal, or dropping down the net, would be drawn across
+      // a ring it had missed.
+      if (flight.through) {
+        if (flight.resolved) { pos.z = flight.at.z; flight.spin.multiplyScalar(0.8); }
+        const cam = camera.position, k = (pos.z - cam.z) / (flight.p1.z - cam.z);
+        const x = cam.x + (flight.p1.x - cam.x) * k, y = cam.y + (flight.p1.y - cam.y) * k;
+        const inside = Math.abs(x) <= GW / 2 - BALL_R && y >= BALL_R && y <= GH - BALL_R;
+        flight.vel.x = 0; flight.vel.y = 0;
+        if (inside) { pos.x = x; pos.y = y; flight.at.copy(pos); }
+        else { pos.copy(flight.at); flight.vel.z = 0; resolve('goal'); }   // the side or the roof of the net
+      }
       // a beaten keeper lies in the net: the ball rolls round him, never through
       const pushed = keeper.pushOut(pos, BALL_R);
       if (pushed) { const into = flight.vel.dot(pushed); if (into < 0) flight.vel.addScaledVector(pushed, -into * 1.4); flight.vel.multiplyScalar(0.7); }
@@ -1547,7 +1575,11 @@ export function createMatch(env) {
     if ((S.phase === 'flight' || D.shooting || (P.active && S.phase === 'passing')) && !flight.resolved) {
       camTarget.look.lerp(tmp.set(pos.x * 0.7, Math.max(0.8, pos.y), GOAL_Z), 0.15);
       const back = flight.p1.clone().sub(flight.p0).setY(0).normalize();
-      camTarget.pos.copy(pos).addScaledVector(back, -3.2).setY(1.55 + pos.y * 0.15); camTarget.pos.x = camTarget.pos.x * 0.6 + 0.4;
+      if (S.drill && S.drill.targets) {
+        // target practice: on the ball's own line and near the height it arrives at, so that on
+        // the way in it is drawn over the spot it is going to and not over the ring beside it
+        if (flight.mode === 'curve') camTarget.pos.copy(pos).addScaledVector(back, -3.2).setY(0.75 + flight.p1.y * 0.5);
+      } else { camTarget.pos.copy(pos).addScaledVector(back, -3.2).setY(1.55 + pos.y * 0.15); camTarget.pos.x = camTarget.pos.x * 0.6 + 0.4; }
       if (camTarget.pos.z > GOAL_Z - 4.6) camTarget.pos.z = GOAL_Z - 4.6;
       camTarget.k = 3.2;
     }
@@ -1621,7 +1653,7 @@ export function createMatch(env) {
     for (const x of wall) if (x.m.visible) x.feet.apply(dt);
     for (const f of fans) f.feet.apply(dt);
     heroM.position.y = 0; heroGround.apply(); if (rivalM.visible) { rivalM.position.y = 0; rivalGround.apply(); }
-    updateBall(dt); updateNet(dt); updateConfetti(dt); updateTrail(dt); updateTargets(rdt, time);
+    updateBall(dt); updateNet(dt); updateConfetti(dt); updateTrail(dt); updateTargets(rdt, time); updateBallMark(rdt);
     if (PD) updateProp(dt, rdt);
     ballShadow.position.set(ballHolder.position.x, 0.005, ballHolder.position.z); ballShadow.material.opacity = 0.4 / (1 + ballHolder.position.y * 1.5);
 

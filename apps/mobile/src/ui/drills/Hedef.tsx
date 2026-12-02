@@ -1,5 +1,5 @@
 import {
-  HEDEF_BALLS, HEDEF_COMBO_MAX, HEDEF_FIRE, hedefOver, hedefShoot, hedefStart, hedefX, type HedefShot, type HedefState,
+  HEDEF_BALL, HEDEF_BALLS, HEDEF_COMBO_MAX, HEDEF_FIRE, hedefOver, hedefShoot, hedefStart, hedefTouches, type HedefShot, type HedefState,
 } from '@streetborn/economy';
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { View } from 'react-native';
@@ -68,11 +68,8 @@ export const Hedef = forwardRef<DrillGameHandle, DrillGameProps>(function Hedef(
       shots.current.push(shot);
       st.current = r.state;
       const h = r.hit;
-      // Just past the edge of a ring: the ball goes by in slow motion.
-      const near = h.hit === null && h.outcome === 'goal' && before.targets.some((tg) => {
-        const dx = (h.x - hedefX(tg, shot.t)) * 25, dy = (h.y - tg.y) * 22;
-        return Math.hypot(dx, dy) <= tg.r * 25 * 1.6;
-      });
+      // The ball cleared a ring by less than its own width: it goes by in slow motion.
+      const near = h.hit === null && h.outcome === 'goal' && before.targets.some(tg => hedefTouches(tg, h.x, h.y, shot.t, 2 * HEDEF_BALL));
       landing.current = h.hit !== null
         ? { text: h.combo === HEDEF_FIRE ? t('talim.fire') : `+${h.points}`, tone: h.gold ? 'gold' : 'lime', sound: h.gold || h.combo >= HEDEF_FIRE ? 'unlock' : 'can_hit' }
         : { text: before.combo >= 2 ? t('talim.comboLost') : h.outcome === 'over' ? t('talim.over') : near ? t('talim.near') : s.late ? t('talim.late') : t('talim.miss'), tone: 'bad', sound: before.combo >= 2 ? 'error' : null };

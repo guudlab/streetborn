@@ -43,8 +43,16 @@ const HEDEF_AMP = 200;
 const HEDEF_PERIOD = 2600;
 /** Six cells of the goal: three across, two up. */
 const HEDEF_CELLS: readonly (readonly [number, number])[] = [[-600, 290], [0, 290], [600, 290], [-600, 740], [0, 740], [600, 740]];
-/** A goal unit in millimetres, across and up: the goal is 5 m by 2.2 m. */
+/** A goal unit in tenths of a millimetre, across and up: the goal is 5 m by 2.2 m. */
 const MM_X = 25, MM_Y = 22;
+/** The ball's radius in x units (11 cm). A ball that touches a target has hit it: what the eye sees is what counts. */
+export const HEDEF_BALL = 44;
+/**
+ * A ball that goes in is a whole ball inside the frame: it cannot land nearer a post, the
+ * bar or the turf than this (x either side, y from and to). The 3D pitch draws the ball at
+ * the point the rules give, so the two never differ.
+ */
+const HEDEF_IN_X = 932, HEDEF_IN_Y = [55, 922] as const;
 
 export interface HedefTarget {
   /** Which cell it hangs in, and its centre at rest. */
@@ -61,7 +69,7 @@ export interface HedefState {
   drawn: number;
 }
 export interface HedefHit {
-  /** Where the ball went, in goal units (y above 1000 is over the bar, |x| above 1000 wide). */
+  /** Where the ball crossed the goal plane, in goal units (y above 1000 is over the bar, |x| above 1000 wide). */
   x: number; y: number;
   outcome: 'goal' | 'wide' | 'over';
   /** Index of the target it hit (in the state before the shot), or null. */
@@ -96,19 +104,34 @@ export function hedefStart(seed: number, tier: Tier): HedefState {
 
 export const hedefOver = (s: HedefState) => s.balls <= 0;
 
+/**
+ * Whether a ball whose centre crosses the goal plane at (x, y) touches a target at time t.
+ * `slack` (x units) widens the target: the screen uses it to tell a ball that went just by.
+ */
+export function hedefTouches(tg: HedefTarget, x: number, y: number, t: number, slack = 0): boolean {
+  return hedefD2(tg, x, y, t) <= ((tg.r + HEDEF_BALL + slack) * MM_X) ** 2;
+}
+function hedefD2(tg: HedefTarget, x: number, y: number, t: number): number {
+  const dx = (x - hedefX(tg, t)) * MM_X, dy = (y - tg.y) * MM_Y;
+  return dx * dx + dy * dy;
+}
+
 /** Plays one ball. Too hard a stroke flies high, too soft a one drops short. */
 export function hedefShoot(seed: number, tier: Tier, state: HedefState, shot: HedefShot): { state: HedefState; hit: HedefHit } {
   const d = shot.p - POWER_TARGET, off = Math.abs(d);
   const power = off <= POWER_PERFECT ? 'perfect' : off <= POWER_TIMED ? 'timed' : 'off';
-  const y = off <= POWER_TIMED ? shot.y : d > 0 ? shot.y + (off - POWER_TIMED) * 4 : Math.max(0, shot.y - Math.trunc(((off - POWER_TIMED) * 3) / 2));
-  const x = shot.x;
-  const outcome = y > 1000 ? 'over' : Math.abs(x) > 1000 ? 'wide' : 'goal';
+  const flown = off <= POWER_TIMED ? shot.y : d > 0 ? shot.y + (off - POWER_TIMED) * 4 : Math.max(0, shot.y - Math.trunc(((off - POWER_TIMED) * 3) / 2));
+  const outcome = flown > 1000 ? 'over' : Math.abs(shot.x) > 1000 ? 'wide' : 'goal';
+  const goal = outcome === 'goal';
+  const x = goal ? Math.max(-HEDEF_IN_X, Math.min(HEDEF_IN_X, shot.x)) : shot.x;
+  const y = goal ? Math.max(HEDEF_IN_Y[0], Math.min(HEDEF_IN_Y[1], flown)) : flown;
 
+  // The target the ball touches; of two, the one whose centre it is nearer.
   let hit: number | null = null, best = Infinity;
-  if (outcome === 'goal') {
+  if (goal) {
     state.targets.forEach((tg, i) => {
-      const dx = (x - hedefX(tg, shot.t)) * MM_X, dy = (y - tg.y) * MM_Y, d2 = dx * dx + dy * dy, r = tg.r * MM_X;
-      if (d2 <= r * r && d2 < best) { best = d2; hit = i; }
+      const d2 = hedefD2(tg, x, y, shot.t);
+      if (d2 < best && hedefTouches(tg, x, y, shot.t)) { best = d2; hit = i; }
     });
   }
 
