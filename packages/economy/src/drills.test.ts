@@ -26,10 +26,12 @@ import {
   starsGrade,
   type Move,
   type Tap,
+  HEDEF_BALL,
   hedefOver,
   hedefScore,
   hedefShoot,
   hedefStart,
+  hedefTouches,
   hedefX,
   omuzJudge,
   type HedefShot,
@@ -96,6 +98,35 @@ describe('hedef şut', () => {
     expect(hedefShoot(42, 0, top, { x: 0, y: 800, p: 300, t: 1 }).hit).toMatchObject({ outcome: 'goal', hit: null, y: 350 });
     expect(hedefShoot(42, 0, top, { x: 0, y: 800, p: 800, t: 1 }).hit).toMatchObject({ hit: 0, power: 'perfect' });
     expect(hedefShoot(42, 0, top, { x: 0, y: 800, p: 880, t: 1 }).hit).toMatchObject({ hit: 0, power: 'timed' });
+  });
+
+  it('counts a ball that touches the target, as it is drawn: the ball has a size', () => {
+    const tg = { ...start.targets[0]!, x: 0, y: 500, amp: 0 };
+    const st = { ...start, targets: [tg, { ...start.targets[1]!, x: 700, y: 290 }] };
+    const edge = tg.r + HEDEF_BALL;
+    expect(hedefShoot(42, 0, st, { x: edge, y: 500, p: 750, t: 1 }).hit.hit).toBe(0);
+    expect(hedefShoot(42, 0, st, { x: -edge, y: 500, p: 750, t: 1 }).hit.hit).toBe(0);
+    expect(hedefShoot(42, 0, st, { x: edge + 1, y: 500, p: 750, t: 1 }).hit.hit).toBeNull();
+    // Up and down a goal unit is shorter (the goal is 5 m by 2.2 m), so the same reach is more units.
+    const up = Math.floor((edge * 25) / 22);
+    expect(hedefShoot(42, 0, st, { x: 0, y: 500 + up, p: 750, t: 1 }).hit.hit).toBe(0);
+    expect(hedefShoot(42, 0, st, { x: 0, y: 500 + up + 1, p: 750, t: 1 }).hit.hit).toBeNull();
+    // "Just by" for the screen: within the slack, and never a ball that hit.
+    expect(hedefTouches(tg, edge + 1, 500, 1)).toBe(false);
+    expect(hedefTouches(tg, edge + 1, 500, 1, 2 * HEDEF_BALL)).toBe(true);
+    expect(hedefTouches(tg, edge + 2 * HEDEF_BALL + 1, 500, 1, 2 * HEDEF_BALL)).toBe(false);
+  });
+
+  it('reports the point a ball that went in is drawn at: a whole ball inside the frame', () => {
+    const corner = hedefShoot(42, 0, start, { x: 1000, y: 1000, p: 750, t: 1 }).hit;
+    expect(corner).toMatchObject({ outcome: 'goal', x: 932, y: 922 });
+    expect(hedefShoot(42, 0, start, { x: -1000, y: 0, p: 750, t: 1 }).hit).toMatchObject({ outcome: 'goal', x: -932, y: 55 });
+    // Out is out, where it went.
+    expect(hedefShoot(42, 0, start, { x: 1001, y: 500, p: 750, t: 1 }).hit).toMatchObject({ outcome: 'wide', x: 1001, hit: null });
+    // A target against the post is hit by the ball as it is drawn there.
+    const tg = { ...start.targets[0]!, x: 800, y: 500, r: 100, amp: 0 };
+    const st = { ...start, targets: [tg, { ...start.targets[1]!, x: -700, y: 290 }] };
+    expect(hedefShoot(42, 0, st, { x: 1000, y: 500, p: 750, t: 1 }).hit).toMatchObject({ x: 932, hit: 0 });
   });
 
   it('makes late targets smaller and lets them swing, sooner at a higher tier', () => {
