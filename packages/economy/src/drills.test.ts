@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  breathAt,
   DEFAULT_CONFIG,
   drillScore,
   drillStars,
@@ -10,21 +9,12 @@ import {
   drillBadge,
   omuzReps,
   omuzScore,
-  kosAdvance,
-  kosLane,
-  kosObstacles,
-  kosScore,
-  kosStart,
   lastInputAt,
-  merdivenScore,
-  merdivenStart,
-  merdivenStep,
   parseDrillInputs,
   pasBeats,
   pasJudge,
   pasScore,
   starsGrade,
-  type Move,
   type Tap,
   HEDEF_BALL,
   hedefOver,
@@ -36,6 +26,30 @@ import {
   omuzJudge,
   type HedefShot,
   type HedefState,
+  DUR_BACK,
+  DUR_LIVES,
+  DUR_MS,
+  DUR_RAMP,
+  DUR_V0,
+  DUR_VMAX,
+  ISIK_FAST,
+  ISIK_LOCK,
+  ISIK_MS,
+  ISIK_PODS,
+  durAt,
+  durDist,
+  durGrace,
+  durPhases,
+  durScore,
+  durSignal,
+  isikAdvance,
+  isikMult,
+  isikScore,
+  isikStart,
+  isikTap,
+  type DurTap,
+  type IsikLight,
+  type IsikTap,
 } from './index.ts';
 
 const tc = DEFAULT_CONFIG.training;
@@ -170,77 +184,143 @@ describe('duvar pası', () => {
   });
 });
 
-describe('bakkala koş', () => {
-  const obs = kosObstacles(99, 1);
-  const dodge = (seed: number, tier: 0 | 1 | 2) => {
-    const moves: Move[] = [];
-    let lane = 1;
-    for (const o of kosObstacles(seed, tier)) {
-      if (!o.lanes.includes(lane)) continue;
-      const free = [0, 1, 2].filter(l => !o.lanes.includes(l)).sort((a, b) => Math.abs(a - lane) - Math.abs(b - lane))[0]!;
-      const d = free > lane ? 1 : -1;
-      for (let i = 0; i < Math.abs(free - lane); i++) moves.push({ t: o.t - 300 + i * 50, d });
-      lane = free;
+describe('ışık avı', () => {
+  /** Taps every lamp `react` ms after it comes on. */
+  const chase = (seed: number, tier: 0 | 1 | 2, react: number): IsikTap[] => {
+    const taps: IsikTap[] = [];
+    for (let run = isikStart(seed, tier); run.light && run.light.on + react <= ISIK_MS;) {
+      const tap = { t: run.light.on + react, i: run.light.pod };
+      taps.push(tap); run = isikTap(seed, tier, run, tap).run;
     }
-    return moves;
-  };
-
-  it('blocks one or two lanes and never all three', () => {
-    expect(obs).toHaveLength(24);
-    expect(obs.every(o => o.lanes.length >= 1 && o.lanes.length <= 2)).toBe(true);
-    expect(obs.some(o => o.lanes.length === 2)).toBe(true);
-    expect(kosObstacles(99, 1)).toEqual(obs);
-  });
-
-  it('passes everything with good dodges and stops at the third bump', () => {
-    expect(kosScore(99, 1, dodge(99, 1))).toBe(24);
-    const still = kosScore(99, 1, []);
-    expect(still).toBeLessThan(24);
-    const run = kosAdvance(obs, [], kosStart(), Number.MAX_SAFE_INTEGER);
-    expect(run).toMatchObject({ hits: 3, over: true, passed: still });
-  });
-
-  it('needs a switch to start before the obstacle arrives', () => {
-    const o = obs.find(x => x.lanes.length === 1 && x.lanes[0] === 1)!;
-    expect(kosLane([{ t: o.t - 50, d: 1 }], o.t - 80)).toBe(1);
-    expect(kosLane([{ t: o.t - 200, d: 1 }], o.t - 80)).toBe(2);
-    expect(kosLane([{ t: 0, d: -1 }, { t: 1, d: -1 }], 10)).toBe(0);
-  });
-});
-
-describe('merdiven', () => {
-  const steady = (gap: number, until = 20_000): Tap[] => {
-    const taps: Tap[] = [];
-    for (let t = 0, s = 0; t <= until; t += gap, s = 1 - s) taps.push({ t, s: s as 0 | 1 });
     return taps;
   };
 
-  it('stumbles on the same foot twice', () => {
-    let run = merdivenStep(merdivenStart(), { t: 0, s: 0 }, 0).run;
-    const r = merdivenStep(run, { t: 300, s: 0 }, 0);
-    expect(r.result).toBe('same_foot');
-    run = r.run;
-    expect(merdivenStep(run, { t: 500, s: 1 }, 0).result).toBe('ignored');
-    expect(merdivenStep(run, { t: 800, s: 1 }, 0).result).toBe('step');
+  /** Every lamp of a round in which each one is tapped after 300 ms. */
+  const lights = (seed: number, tier: 0 | 1 | 2) => {
+    const out: IsikLight[] = [];
+    for (let run = isikStart(seed, tier); run.light && run.light.on + 300 <= ISIK_MS; run = isikTap(seed, tier, run, { t: run.light.on + 300, i: run.light.pod }).run) out.push(run.light);
+    return out;
+  };
+
+  it('lights the same lamps for the same seed, never the same one twice in a row', () => {
+    const pods = (seed: number) => lights(seed, 1).map(l => l.pod);
+    expect(pods(7)).toEqual(pods(7));
+    expect(pods(8)).not.toEqual(pods(7));
+    expect(pods(7).every((p, i, a) => p >= 0 && p < ISIK_PODS && p !== a[i - 1])).toBe(true);
   });
 
-  it('lets breath come back by itself, except while out of breath', () => {
-    const run = merdivenStep(merdivenStart(), { t: 0, s: 0 }, 0).run;
-    expect(run.breath).toBe(70);
-    expect(breathAt(run, 200)).toBe(30);
-    expect(breathAt(run, 1000)).toBe(0);
-    const out = merdivenStep({ ...run, breath: 990, at: 0 }, { t: 0, s: 1 }, 0);
-    expect(out.result).toBe('out_of_breath');
-    expect(breathAt(out.run, 1400)).toBe(1000);
-    expect(breathAt(out.run, 2500)).toBe(800);
+  it('pays double for a quick tap and multiplies hits in a row', () => {
+    let run = isikStart(7, 0);
+    const first = isikTap(7, 0, run, { t: run.light!.on + ISIK_FAST, i: run.light!.pod });
+    expect(first).toMatchObject({ result: 'fast', points: 2 });
+    const slow = isikTap(7, 0, run, { t: run.light!.on + ISIK_FAST + 1, i: run.light!.pod });
+    expect(slow).toMatchObject({ result: 'hit', points: 1 });
+    run = first.run;
+    expect(run.light!.on).toBeGreaterThan(first.run.light!.on - 1);
+    expect([0, 4, 5, 9, 10, 40].map(isikMult)).toEqual([1, 1, 2, 2, 3, 3]);
+    expect(isikScore(7, 0, chase(7, 0, 300))).toBeGreaterThan(isikScore(7, 0, chase(7, 0, 600)) * 2);
   });
 
-  it('rewards pacing over mashing', () => {
-    const paced = merdivenScore(0, 0, steady(300));
-    const mashed = merdivenScore(0, 0, steady(120));
-    expect(paced).toBeGreaterThan(55);
-    expect(mashed).toBeLessThan(paced);
-    expect(merdivenScore(0, 0, steady(300, 25_000))).toBe(paced);
+  it('ends the run of hits on a wrong lamp and locks the lamps for a moment', () => {
+    let run = isikStart(7, 0);
+    for (let n = 0; n < 6; n++) run = isikTap(7, 0, run, { t: run.light!.on + 300, i: run.light!.pod }).run;
+    expect(run.streak).toBe(6);
+    const l = run.light!, wrong = isikTap(7, 0, run, { t: l.on + 300, i: (l.pod + 1) % ISIK_PODS });
+    expect(wrong.result === 'wrong' || wrong.result === 'decoy').toBe(true);
+    expect(wrong.run).toMatchObject({ streak: 0, lockUntil: l.on + 300 + ISIK_LOCK, score: run.score });
+    expect(isikTap(7, 0, wrong.run, { t: l.on + 400, i: l.pod }).result).toBe('ignored');
+    expect(isikTap(7, 0, wrong.run, { t: l.on + 300 + ISIK_LOCK, i: l.pod })).toMatchObject({ result: 'hit', points: 1 });
+    // a tap sooner than anyone can react was a guess
+    expect(isikTap(7, 0, run, { t: l.on + 50, i: l.pod }).result).toBe('wrong');
+  });
+
+  it('puts a lamp out when its time is up, and that ends the run of hits too', () => {
+    let run = isikStart(7, 0);
+    run = isikTap(7, 0, run, { t: run.light!.on + 300, i: run.light!.pod }).run;
+    const l = run.light!, r = isikAdvance(7, 0, run, l.on + l.life);
+    expect(r.expired).toBe(1);
+    expect(r.run.streak).toBe(0);
+    expect(r.run.light!.k).toBe(l.k + 1);
+    expect(isikAdvance(7, 0, run, l.on + l.life - 1).expired).toBe(0);
+    expect(isikAdvance(7, 0, isikStart(7, 0), ISIK_MS * 2).run.light).toBeNull();
+    expect(isikScore(7, 0, [])).toBe(0);
+  });
+
+  it('lights red lamps and gold ones later in the round, sooner at a higher tier', () => {
+    const t0 = lights(11, 0), t2 = lights(11, 2);
+    expect(t0.some(l => l.decoy >= 0) && t0.some(l => l.gold)).toBe(true);
+    expect(t0.every(l => l.decoy !== l.pod)).toBe(true);
+    expect(t0.findIndex(l => l.decoy >= 0)).toBeGreaterThanOrEqual(10);
+    expect(t2.findIndex(l => l.decoy >= 0)).toBeLessThan(10);
+    expect(t2[0]!.life).toBeLessThan(t0[0]!.life);
+    const gold = t0.find(l => l.gold)!, decoy = t0.find(l => l.decoy >= 0)!;
+    expect(gold.life).toBeLessThan(t0[gold.k - 1]!.gold ? Infinity : t0[gold.k - 1]!.life);
+    expect(isikTap(11, 0, { light: decoy, streak: 3, score: 0, hits: 0, lockUntil: 0 }, { t: decoy.on + 300, i: decoy.decoy }).result).toBe('decoy');
+    expect(isikTap(11, 0, { light: gold, streak: 0, score: 0, hits: 0, lockUntil: 0 }, { t: gold.on + 300, i: gold.pod }).points).toBe(4);
+  });
+});
+
+describe('dur kalk', () => {
+  const ph = durPhases(9, 0);
+  /** Presses `late` ms into every green and lets go `early` ms before its red. */
+  const runner = (seed: number, tier: 0 | 1 | 2, late: number, early: number): DurTap[] =>
+    durPhases(seed, tier).flatMap(p => [{ t: p.green + late, s: 1 as const }, ...(p.red - early < DUR_MS ? [{ t: p.red - early, s: 0 as const }] : [])]);
+
+  it('has the same running time in every round and ends on a green', () => {
+    expect(durPhases(9, 0)).toEqual(ph);
+    expect(durPhases(10, 0)).not.toEqual(ph);
+    for (const seed of [1, 2, 3]) for (const tier of [0, 1, 2] as const) {
+      const p = durPhases(seed, tier);
+      expect(p).toHaveLength(7);
+      expect(p[p.length - 1]).toMatchObject({ red: DUR_MS, end: DUR_MS });
+      expect(p.reduce((n, x) => n + x.red - x.green, 0)).toBe(17_500);
+      expect(p.every(x => x.green < x.amber && x.amber < x.red && x.red <= x.end)).toBe(true);
+    }
+    expect(durSignal(ph, ph[0]!.amber - 1).light).toBe('green');
+    expect(durSignal(ph, ph[0]!.amber)).toEqual({ light: 'amber', left: 1000 });
+    expect(durSignal(ph, ph[0]!.red).light).toBe('red');
+    expect(durSignal(ph, ph[1]!.green).light).toBe('green');
+  });
+
+  it('picks up speed through a hold, so one long hold beats two short ones', () => {
+    expect(durDist(0)).toBe(0);
+    expect(durDist(DUR_RAMP)).toBe(Math.trunc(((DUR_V0 + DUR_VMAX) / 2) * DUR_RAMP / 1000));
+    expect(durDist(DUR_RAMP + 1000) - durDist(DUR_RAMP)).toBe(DUR_VMAX);
+    expect(durDist(1600)).toBeGreaterThan(2 * durDist(800));
+    const mid = durAt(ph, 0, [{ t: 100, s: 1 }], 100 + DUR_RAMP / 2);
+    expect(mid).toMatchObject({ running: true, speed: (DUR_V0 + DUR_VMAX) / 2, lives: DUR_LIVES, dist: durDist(DUR_RAMP / 2) });
+  });
+
+  it('catches a hold that runs on into the red, and a start before the green', () => {
+    const p = ph[0]!, g = durGrace(0);
+    // let go within the step it takes to stop: fine, and the red itself adds no ground
+    const ok = durAt(ph, 0, [{ t: 0, s: 1 }, { t: p.red + g, s: 0 }], p.end);
+    expect(ok).toMatchObject({ lives: DUR_LIVES, caught: [], dist: durDist(p.red) });
+    const late = durAt(ph, 0, [{ t: 0, s: 1 }, { t: p.red + g + 1, s: 0 }], p.end);
+    expect(late).toMatchObject({ lives: DUR_LIVES - 1, caught: [p.red + g], dist: durDist(p.red) - DUR_BACK, running: false });
+    // the hold that was caught is over: holding on into the next green moves nothing
+    const stuck = durAt(ph, 0, [{ t: 0, s: 1 }], ph[1]!.green + 1000);
+    expect(stuck).toMatchObject({ lives: DUR_LIVES - 1, running: false, speed: 0, dist: late.dist });
+    const early = durAt(ph, 0, [{ t: p.end - 50, s: 1 }], p.end + 500);
+    expect(early).toMatchObject({ lives: DUR_LIVES - 1, caught: [p.end - 50], dist: 0 });
+    expect(durGrace(2)).toBeLessThan(g);
+  });
+
+  it('ends the round at the third catch', () => {
+    const taps: DurTap[] = ph.slice(0, 4).flatMap(p => [{ t: p.green + 10, s: 1 as const }, { t: p.end - 1, s: 0 as const }]);
+    const r = durAt(ph, 0, taps, DUR_MS);
+    expect(r).toMatchObject({ lives: 0, over: true });
+    expect(r.caught).toHaveLength(3);
+    expect(durScore(9, 0, taps)).toBe(Math.trunc(r.dist / 1000));
+  });
+
+  it('rewards a late release and a quick start', () => {
+    const brave = durScore(9, 1, runner(9, 1, 250, 30)), timid = durScore(9, 1, runner(9, 1, 450, 500));
+    expect(brave).toBeGreaterThan(95);
+    expect(timid).toBeLessThan(brave - 20);
+    expect(durScore(9, 1, [])).toBe(0);
+    // never letting go is three catches
+    expect(durAt(durPhases(9, 1), 1, [{ t: 0, s: 1 }, { t: 5000, s: 0 }, { t: 5001, s: 1 }], DUR_MS).lives).toBeLessThan(DUR_LIVES);
   });
 });
 
@@ -275,8 +355,10 @@ describe('drill inputs and stars', () => {
     expect(parseDrillInputs('defense', Array.from({ length: 6 }, (_, t) => ({ t, s: 0, q: 0 })))).toBeNull();
     expect(parseDrillInputs('passing', [{ t: 10, s: 1 }, { t: 5, s: 0 }])).toBeNull();
     expect(parseDrillInputs('passing', [{ t: 10, s: 2 }])).toBeNull();
-    expect(parseDrillInputs('pace', [{ t: 10, d: 1 }, { t: 10, d: -1 }])).toEqual([{ t: 10, d: 1 }, { t: 10, d: -1 }]);
-    expect(parseDrillInputs('pace', [{ t: 10, d: 2 }])).toBeNull();
+    expect(parseDrillInputs('pace', [{ t: 10, i: 0 }, { t: 10, i: 5 }])).toEqual([{ t: 10, i: 0 }, { t: 10, i: 5 }]);
+    expect(parseDrillInputs('pace', [{ t: 10, i: 6 }])).toBeNull();
+    expect(parseDrillInputs('pace', [{ t: 25_001, i: 1 }])).toBeNull();
+    expect(parseDrillInputs('stamina', [{ t: 10, s: 1 }, { t: 900, s: 0 }])).toEqual([{ t: 10, s: 1 }, { t: 900, s: 0 }]);
     expect(parseDrillInputs('stamina', 'taps')).toBeNull();
     expect(parseDrillInputs('stamina', [{ t: 1.5, s: 0 }])).toBeNull();
     expect(lastInputAt([{ t: 4, s: 0 }, { t: 9, s: 1 }])).toBe(9);
@@ -290,20 +372,22 @@ describe('drill inputs and stars', () => {
 
   it('turns scores into stars and stars into the old grades', () => {
     expect([0, 6, 16, 27, 28].map(s => drillStars('shooting', s, tc))).toEqual([0, 1, 2, 2, 3]);
-    expect([0, 12, 18, 23, 24].map(s => drillStars('pace', s, tc))).toEqual([0, 1, 2, 2, 3]);
+    expect([0, 25, 60, 109, 110].map(s => drillStars('pace', s, tc))).toEqual([0, 1, 2, 2, 3]);
+    expect([54, 55, 78, 93].map(s => drillStars('stamina', s, tc))).toEqual([0, 1, 2, 3]);
     expect([3, 2, 1, 0].map(starsGrade)).toEqual(['perfect', 'good', 'miss', 'miss']);
     expect([40, 59, 60, 79, 80, 99].map(v => drillTier(v, tc))).toEqual([0, 0, 1, 1, 2, 2]);
   });
 
   it('sets Kerem\'s record between the 2 and 3 star scores', () => {
-    expect(keremRecord('pace', 0, tc)).toBe(18);
-    expect(keremRecord('pace', 10, tc)).toBe(21);
-    expect(keremRecord('pace', 40, tc)).toBe(24);
+    expect(keremRecord('pace', 0, tc)).toBe(60);
+    expect(keremRecord('pace', 10, tc)).toBe(85);
+    expect(keremRecord('pace', 40, tc)).toBe(110);
   });
 
   it('gives usta badges from the best score, nothing before the first', () => {
     expect([null, 33, 34, 44, 54].map(b => drillBadge('shooting', b, tc))).toEqual([0, 0, 1, 2, 3]);
-    expect([null, 17, 18, 22, 24].map(b => drillBadge('pace', b, tc))).toEqual([0, 0, 1, 2, 3]);
+    expect([null, 149, 150, 190, 230].map(b => drillBadge('pace', b, tc))).toEqual([0, 0, 1, 2, 3]);
+    expect([96, 97, 101, 104].map(b => drillBadge('stamina', b, tc))).toEqual([0, 1, 2, 3]);
   });
 
   it('picks one drill a day, the same every call, all four over a month', () => {
