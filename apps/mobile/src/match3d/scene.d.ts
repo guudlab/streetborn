@@ -26,7 +26,9 @@ export type SceneResult =
  */
 export type SceneSwipe =
   | { kind: 'shot'; aim: number; lift: number; power: number; curl: number; late: boolean; /** Drills: ms on the drill clock when the stroke was read. */ t?: number }
-  | { kind: 'side'; side: 'left' | 'right'; timing: number };
+  | { kind: 'side'; side: 'left' | 'right'; timing: number }
+  /** Işık avı: a tap on lamp `pod`, at `t` ms on the drill clock. */
+  | { kind: 'pod'; pod: number; t: number };
 
 /** A target of hedef şut, in goal units (see HedefTarget in packages/economy); `period`: ms of one swing. */
 export interface SceneTarget { x: number; y: number; r: number; gold: boolean; amp: number; phase: number; period: number }
@@ -40,24 +42,26 @@ export interface SceneTarget { x: number; y: number; r: number; gold: boolean; a
 export interface SceneDrill { targets?: SceneTarget[]; now?: number; fire?: boolean; speed?: number }
 
 /**
- * The prop drills of the training pitch (duvar pası, slalom, merdiven). The drill component
+ * The prop drills of the training pitch (duvar pası, ışık avı, dur kalk). The drill component
  * keeps the rules and the clock; the scene gets the script with `setup`, starts its own clock
  * at `go` (`epoch`: Date.now() when the round began) and is then told what the player did.
  */
 export type PropDrillCmd =
   | { op: 'setup'; type: 'pas'; beats: { t: number; s: 0 | 1 }[] }
-  | { op: 'setup'; type: 'kos'; obstacles: { t: number; lanes: number[]; look: number }[]; /** ms: when the finish line arrives. */ end: number }
-  | { op: 'setup'; type: 'merdiven' }
+  | { op: 'setup'; type: 'isik' }
+  /** Dur kalk: the signal's script (ms) and the pace of a hold: m/s as it begins and at full pace, ms to get there. */
+  | { op: 'setup'; type: 'dur'; phases: { green: number; amber: number; red: number; end: number }[]; v0: number; vmax: number; ramp: number }
   | { op: 'go'; epoch: number }
   /** Duvar pası: the pass was on the beat. */
   | { op: 'kick'; s: 0 | 1; perfect: boolean }
-  /** Slalom: the lane he is in now (0 left .. 2 right); a bump into row `row` in that lane. */
-  | { op: 'lane'; lane: number }
-  | { op: 'bump'; row: number; lane: number }
-  /** Merdiven: a step with that foot; the same foot twice; out of breath for `ms`. */
-  | { op: 'step'; s: 0 | 1 }
-  | { op: 'stumble' }
-  | { op: 'gasp'; ms: number }
+  /** Işık avı: the lamp that is on from `on` for `life` ms (pod −1: none), with a red one beside it (`decoy`, or −1). */
+  | { op: 'light'; pod: number; gold: boolean; decoy: number; on: number; life: number }
+  /** Işık avı: the right lamp was tapped; a wrong one locks the lamps for `ms`. */
+  | { op: 'hit'; pod: number; fast: boolean; gold: boolean }
+  | { op: 'wrong'; ms: number }
+  /** Dur kalk: the finger went down at `t` (drill clock) or came up; he was caught and slides `back` metres. */
+  | { op: 'hold'; on: boolean; t: number }
+  | { op: 'caught'; back: number }
   | { op: 'end'; won: boolean };
 
 export interface SceneMoment {
@@ -137,7 +141,9 @@ export interface MatchScene {
   /** Test hook: where the ball and the drill's targets are on the screen, px. */
   drillPx(): { k: number; ball: { x: number; y: number }; targets: { x: number; y: number; gold: boolean }[] };
   /** Test hook: where a prop drill is. */
-  propState(): { type: string; started: boolean; now: number; i: number; lane: number; steps: number; over: string | null } | null;
+  propState(): { type: string; started: boolean; now: number; i: number; hits: number; v: number; tread: number; over: string | null } | null;
+  /** Test hook: where the lamps of ışık avı are on the screen, px. */
+  podPx(): { x: number; y: number }[];
   /** Test hook: what the last frame drew. */
   stats(): { calls: number; triangles: number; programs: number; textures: number; geometries: number };
   dispose(): void;

@@ -768,6 +768,7 @@ export function createMatch(env) {
     on.swipe({ kind: 'side', side: dx < 0 ? 'left' : 'right', timing: api.timing() });
   }
   const onDown = (e) => {
+    if (PD && PD.type === 'isik') { podTap(e); return; }         // ışık avı: taps go to the lamps
     if (S.phase === 'replay') { done(); return; }                // a tap skips the replay
     if (!S.swipe) { dragging = true; aimAt(e); return; }
     // a shot may be drawn while the moment is still opening: it is kept and goes off at the whistle
@@ -1304,13 +1305,16 @@ export function createMatch(env) {
   }
 
 
-  // -------------------------------------------------------------- prop drills (training pitch): duvar pası, slalom, merdiven
+  // -------------------------------------------------------------- prop drills (training pitch): duvar pası, ışık avı, dur kalk
   // The drill component keeps the rules and the clock (packages/economy: ms since the round
   // began). The scene gets the script up front (`setup`), runs on the same clock from `go`
   // (Date.now() − epoch, so the app and a WebView agree to the millisecond) and is told what
-  // the player did. In slalom and merdiven our player stays where he is and the turf runs
-  // under him; the camera looks down far enough that nothing standing still is in view.
-  const PAS_Z = -5, PAS_WALL = 5.2, PAS_FOOT = 0.5, RUN_Z = -12, LANE = 1.25, KOS_V = 7.5, RUNG = 0.45, CUE_MS = 700, POOL = 14;
+  // the player did. In dur kalk our player stays where he is and the turf runs under him;
+  // the camera looks down far enough that nothing standing still is in view.
+  const PAS_Z = -5, PAS_WALL = 5.2, PAS_FOOT = 0.5, RUN_Z = -12, LANE = 1.25, CUE_MS = 700, POOL = 12, CONE_M = 5;
+  /** Işık avı: the six lamps round the centre spot (x, z from it; +x is the left of the screen). */
+  const POD_AT = [[1.5, 1.3], [0, 2.6], [-1.5, 1.3], [-1.5, -1.3], [0, -2.6], [1.5, -1.3]];
+  const LAMP = { off: 0x5d6650, locked: 0x5a2a24, on: 0xcffd5c, gold: 0xffc04a, red: 0xff5a47 };
   let PD = null;
   const props = env.training ? buildProps() : null;
   function buildProps() {
@@ -1328,47 +1332,53 @@ export function createMatch(env) {
     const spots = [0, 1].map((sd) => { const m = floorRing(openTex); m.visible = true; m.scale.setScalar(0.72); m.position.set(sd ? -PAS_FOOT : PAS_FOOT, 0.02, PAS_Z + 0.6); return m; });
     const closing = floorRing(ringTex); closing.visible = true; closing.position.y = 0.03;
     const pas = group(board, ...spots, closing);
-    // slalom: lane marks that run with the turf, what stands in the lanes, the finish
+    // white, so one texture takes every lamp colour
+    const whiteRing = canvasTex(128, 128, (g, w) => { g.strokeStyle = '#fff'; g.lineWidth = 9; g.beginPath(); g.arc(w / 2, w / 2, w / 2 - 10, 0, Math.PI * 2); g.stroke(); g.globalAlpha = 0.35; g.lineWidth = 22; g.stroke(); });
+    const whiteGlow = canvasTex(64, 64, (g, w) => { const gr = g.createRadialGradient(w / 2, w / 2, 0, w / 2, w / 2, w / 2); gr.addColorStop(0, 'rgba(255,255,255,0.9)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(0, 0, w, w); });
+    const lensTex = canvasTex(128, 128, (g, w) => { const gr = g.createRadialGradient(w / 2, w / 2, w * 0.08, w / 2, w / 2, w / 2 - 3); gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.7, '#e2e2e2'); gr.addColorStop(1, '#8c8c8c'); g.fillStyle = gr; g.beginPath(); g.arc(w / 2, w / 2, w / 2 - 3, 0, Math.PI * 2); g.fill(); });
+    const rubber = std(0x1a1a1a, { roughness: 0.9 });
+    // ışık avı: six lamps on the turf; the lens takes the colour, the ring closes as its time runs out
+    const podBase = new THREE.CylinderGeometry(0.46, 0.52, 0.09, 28), podLens = new THREE.CircleGeometry(0.4, 28);
+    const pods = POD_AT.map(([x, z]) => {
+      const top = new THREE.Mesh(podLens, new THREE.MeshBasicMaterial({ map: lensTex, color: LAMP.off, toneMapped: false })); top.rotation.x = -Math.PI / 2; top.position.y = 0.093;
+      const ring = flat(1.3, 1.3, whiteRing, 0.03);
+      const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: whiteGlow, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false })); glow.position.y = 0.3;
+      const g = new THREE.Group(); g.add(mesh(podBase, rubber, 0, 0.045, 0), top, ring, glow); g.position.set(x, 0, RUN_Z + z);
+      return { g, top, ring, glow };
+    });
+    const isik = group(...pods.map((p) => p.g));
+    // dur kalk: lane marks that run with the turf, cones every few metres, the signal as a ring round his feet
     const dashTex = canvasTex(16, 128, (g, w, h) => { g.clearRect(0, 0, w, h); g.fillStyle = 'rgba(245,250,240,0.75)'; g.fillRect(0, 0, w, h * 0.45); });
     dashTex.wrapT = THREE.RepeatWrapping; dashTex.repeat.set(1, 15);
-    const lanes = [-1.5, -0.5, 0.5, 1.5].map((k) => { const m = flat(0.07, 30, dashTex, 0.012); m.position.x = k * LANE; m.position.z = RUN_Z + 9; return m; });
-    const orange = std(0xff7a2e), white = std(0xf2f2ee), lime = std(0xb9e04e), rubber = std(0x1a1a1a, { roughness: 0.9 }), red = std(0xe2483a);
-    const coneG = new THREE.ConeGeometry(0.26, 0.62, 20), baseG = new THREE.BoxGeometry(0.62, 0.04, 0.62), bandG = new THREE.CylinderGeometry(0.135, 0.175, 0.1, 20);
-    const bodyG = new THREE.CapsuleGeometry(0.24, 0.9, 6, 14), headG = new THREE.SphereGeometry(0.17, 14, 10), postG = new THREE.CylinderGeometry(0.035, 0.035, 0.6, 8), barG = new THREE.BoxGeometry(1.0, 0.07, 0.05), tyreG = new THREE.TorusGeometry(0.3, 0.12, 10, 20);
-    const lay = (m) => { m.rotation.x = Math.PI / 2; return m; };
-    const looks = () => [
-      group(mesh(coneG, orange, 0, 0.33, 0), mesh(baseG, orange, 0, 0.02, 0), mesh(bandG, white, 0, 0.36, 0)),                                  // cone
-      group(mesh(bodyG, lime, 0, 0.72, 0), mesh(headG, lime, 0, 1.52, 0), mesh(baseG, rubber, 0, 0.02, 0)),                                      // training dummy
-      group(mesh(postG, white, -0.48, 0.3, 0), mesh(postG, white, 0.48, 0.3, 0), mesh(barG, red, 0, 0.58, 0)),                                   // hurdle
-      group(lay(mesh(tyreG, rubber, 0, 0.12, 0)), lay(mesh(tyreG, rubber, 0.04, 0.36, 0.03))),                                                      // tyres
-    ];
-    const pool = Array.from({ length: POOL }, () => { const g = group(...looks()); g.children.forEach((c) => (c.visible = true)); return g; });
-    const lineTex = canvasTex(64, 16, (g, w, h) => { g.fillStyle = '#CFFD5C'; g.fillRect(0, 0, w, h); for (let i = 0; i < 8; i++) { g.fillStyle = i % 2 ? '#12150d' : '#CFFD5C'; g.fillRect(i * 8, 0, 8, h / 2); g.fillStyle = i % 2 ? '#CFFD5C' : '#12150d'; g.fillRect(i * 8, h / 2, 8, h / 2); } });
-    const finish = group(flat(LANE * 3, 0.5, lineTex, 0.014), mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.2, 8), lime, -LANE * 1.6, 1.1, 0), mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.2, 8), lime, LANE * 1.6, 1.1, 0));
-    const kos = group(...lanes);
-    // merdiven: an agility ladder on the turf, running back one rung a step
-    const ladderTex = canvasTex(128, 64, (g, w, h) => { g.clearRect(0, 0, w, h); g.fillStyle = '#F2C94C'; g.fillRect(0, 0, 9, h); g.fillRect(w - 9, 0, 9, h); g.fillRect(0, h / 2 - 5, w, 10); });
-    ladderTex.wrapT = THREE.RepeatWrapping; ladderTex.repeat.set(1, 30 / RUNG);
-    const ladder = flat(0.95, 30, ladderTex, 0.014); ladder.position.z = RUN_Z + 9;
-    const merdiven = group(ladder);
-    return { pas, spots, closing, kos, pool, finish, merdiven, dashTex, ladderTex };
+    const lanes = [-0.5, 0.5].map((k) => { const m = flat(0.07, 30, dashTex, 0.012); m.position.x = k * LANE * 1.5; m.position.z = RUN_Z + 9; return m; });
+    const aura = flat(1.3, 1.3, whiteRing, 0.02), auraCue = flat(1.3, 1.3, whiteRing, 0.03), auraGlow = flat(1.3, 1.3, whiteGlow, 0.015);
+    auraGlow.material.blending = THREE.AdditiveBlending;
+    for (const m of [aura, auraCue, auraGlow]) m.position.z = RUN_Z;
+    const dur = group(...lanes, auraGlow, aura, auraCue);
+    const orange = std(0xff7a2e), white = std(0xf2f2ee);
+    const coneG = new THREE.ConeGeometry(0.2, 0.48, 20), baseG = new THREE.BoxGeometry(0.48, 0.04, 0.48), bandG = new THREE.CylinderGeometry(0.105, 0.135, 0.08, 20);
+    const pool = Array.from({ length: POOL }, () => group(mesh(coneG, orange, 0, 0.26, 0), mesh(baseG, orange, 0, 0.02, 0), mesh(bandG, white, 0, 0.28, 0)));
+    return { pas, spots, closing, isik, pods, dur, aura, auraCue, auraGlow, pool, dashTex };
   }
   const pdNow = () => (PD.epoch === null ? 0 : PD.frozen !== null ? PD.frozen : Date.now() - PD.epoch);
-  const laneX = (l) => (1 - l) * LANE;   // lane 0 is the left one; screen left is +x
   const PD_CAM = {
     pas: { pos: V(0, 2.9, PAS_Z - 4.2), look: V(0, 0.6, PAS_Z + 2.6), fov: 50 },
-    kos: { pos: V(0, 7.6, RUN_Z - 4.6), look: V(0, 0, RUN_Z + 2.6), fov: 48 },
-    merdiven: { pos: V(1.2, 4.4, RUN_Z - 3.4), look: V(0, 0.6, RUN_Z + 0.9), fov: 46 },
+    isik: { pos: V(0, 8.6, RUN_Z - 7.2), look: V(0, 0, RUN_Z + 0.1), fov: 44 },
+    dur: { pos: V(0, 7.6, RUN_Z - 4.6), look: V(0, 0, RUN_Z + 2.6), fov: 48 },
   };
   function propSetup(c) {
     timers.forEach((t) => (t.dead = true)); timers.length = 0; resetScene();
     S.drill = null; setTargets(null); keeper.root.visible = false; rivalM.visible = false; stroke = null; ghost = null; S.swipe = false;
-    PD = { type: c.type, epoch: null, frozen: null, over: null, i: 0, beats: c.beats || [], rows: c.obstacles || [], endT: c.end || 0, x: 0, lane: 1, knock: {}, blink: 0, steps: 0, tread: 0, runT: 0, runTarget: 0, stepAt: -9, wob: 0, gasp: 0, vel: V() };
-    for (const k of ['pas', 'kos', 'merdiven']) props[k].visible = k === c.type;
-    props.pool.forEach((g) => (g.visible = false)); props.finish.visible = false;
+    PD = {
+      type: c.type, epoch: null, frozen: null, over: null, i: 0, beats: c.beats || [], vel: V(), blink: 0, wob: 0,
+      light: null, lockUntil: 0, to: V(0, 0, RUN_Z), pop: POD_AT.map(() => 0), hits: 0,
+      phases: c.phases || [], v0: c.v0 || 0, vmax: c.vmax || 1, ramp: c.ramp || 1, hold: false, holdAt: 0, down: false, v: 0, tread: 0, slip: 0, last: 0,
+    };
+    for (const k of ['pas', 'isik', 'dur']) props[k].visible = k === c.type;
+    props.pool.forEach((g) => (g.visible = false));
     const z = c.type === 'pas' ? PAS_Z : RUN_Z;
     heroM.position.set(0, 0, z); heroM.rotation.set(0, 0, 0); heroM.visible = true; hero.snap('idle'); heroFeet.reset();
-    ballHolder.visible = ballShadow.visible = c.type !== 'merdiven';
+    ballHolder.visible = ballShadow.visible = c.type !== 'isik';
     ballHolder.position.set(0, BALL_R, c.type === 'pas' ? PAS_Z + PAS_WALL - 0.25 : z + 1.6);
     const cam = PD_CAM[c.type]; camTo(cam.pos, cam.look, 3); camPos.copy(cam.pos); camLook.copy(cam.look); fovTarget = cam.fov; camera.fov = cam.fov;
     setPhase('drill');
@@ -1378,29 +1388,37 @@ export function createMatch(env) {
     if (!props) return;
     if (c.op === 'setup') { propSetup(c); return; }
     if (!PD) return;
-    if (c.op === 'go') { PD.epoch = c.epoch; if (PD.type === 'kos') hero.play('run', { fade: 0.15, speed: Math.min(1.6, KOS_V / heroRun.ground) }); return; }
+    if (c.op === 'go') { PD.epoch = c.epoch; return; }
     if (c.op === 'kick') {            // duvar pası: a pass on the beat
       PD.i++; hero.play(c.s ? 'kick' : 'kickL', { loop: false, from: 0.44, speed: 1.4, fade: 0.06, then: 'idle', thenOpts: { fade: 0.25 } });
       if (c.perfect) burst(V(c.s ? -PAS_FOOT : PAS_FOOT, 0.2, PAS_Z + 0.6), 26, 2.4);
-    } else if (c.op === 'lane') PD.lane = c.lane;
-    else if (c.op === 'bump') { PD.knock[c.row] = { at: simTime, lane: c.lane }; PD.blink = 0.7; shake = reduced ? 0 : 0.22; buzz(30); }
-    else if (c.op === 'step') {       // merdiven: the run cycle goes on to that foot's next stride
-      PD.steps++; PD.stepAt = simTime;
-      const dur = heroRun.dur; let tt = heroRun.touchT + (c.s ? 0 : dur / 2); while (tt < PD.runTarget + dur * 0.2) tt += dur; PD.runTarget = tt;
-      if (hero.cur !== hero.A.run) hero.play('run', { fade: 0.08 });
-    } else if (c.op === 'stumble') { PD.wob = 0.4; shake = reduced ? 0 : 0.08; }
-    else if (c.op === 'gasp') PD.gasp = c.ms / 1000;
+    } else if (c.op === 'light') PD.light = c.pod < 0 ? null : c;
+    else if (c.op === 'hit') {        // ışık avı: he darts to the lamp and stops just short of it
+      const p = props.pods[c.pod].g.position, d = tmp.copy(p).sub(heroM.position).setY(0), len = d.length();
+      PD.to.copy(p).addScaledVector(d, len > 0.7 ? -0.6 / len : 0); PD.pop[c.pod] = 1; PD.hits++;
+      burst(V(p.x, 0.3, p.z), c.gold ? 60 : c.fast ? 30 : 14, c.gold ? 4 : 2.6); buzz(c.fast ? 14 : 8);
+    } else if (c.op === 'wrong') { PD.lockUntil = pdNow() + c.ms; PD.wob = 0.35; shake = reduced ? 0 : 0.14; buzz(30); }
+    else if (c.op === 'hold') { PD.hold = c.on; if (c.on) { PD.holdAt = c.t; PD.down = false; } }
+    else if (c.op === 'caught') { PD.down = true; PD.hold = false; PD.slip += c.back; PD.blink = 0.7; PD.wob = 0.4; shake = reduced ? 0 : 0.22; buzz(40); }
     else if (c.op === 'end') {
-      PD.over = c.won ? 'done' : 'miss';
+      PD.over = c.won ? 'done' : 'miss'; PD.hold = false;
       if (PD.type === 'pas' && !c.won) PD.vel.copy(ballHolder.position).sub(tmp.set(0, 0.4, PAS_Z + PAS_WALL)).setY(0).normalize().multiplyScalar(7);
-      if (PD.type === 'kos' && !c.won) { PD.frozen = pdNow(); hero.play('idle', { fade: 0.3 }); }
-      if (PD.type === 'merdiven') hero.play('idle', { fade: 0.3 });
-      if (c.won) { burst(heroM.position.clone().setY(1.2), 160, 5); if (PD.type !== 'kos') hero.play('cheer', { fade: 0.25 }); }
+      if (c.won) { burst(heroM.position.clone().setY(1.2), 160, 5); later(PD.type === 'pas' ? 0 : 0.25, () => hero.play('cheer', { fade: 0.25 })); }
+      else if (PD.type !== 'pas') hero.play('idle', { fade: 0.3 });
     }
+  }
+  /** Işık avı: a touch on the pitch is a tap on the nearest lamp, if one is near enough. */
+  function podTap(e) {
+    if (PD.epoch === null || PD.over) return;
+    const p = at(e); let best = -1, bd = Math.max(46, W * 0.17);
+    props.pods.forEach((pod, i) => { const q = tmp.copy(pod.g.position).project(camera), d = Math.hypot((q.x * 0.5 + 0.5) * W - p.x, (-q.y * 0.5 + 0.5) * H - p.y); if (d < bd) { bd = d; best = i; } });
+    if (best >= 0) on.swipe({ kind: 'pod', pod: best, t: pdNow() });
   }
   function updateProp(dt, rdt) {
     const now = pdNow(), pos = ballHolder.position, cam = PD_CAM[PD.type];
     camTarget.pos.copy(cam.pos); camTarget.look.copy(cam.look); camTarget.k = 3; fovTarget = cam.fov;
+    if (PD.wob > 0) PD.wob -= rdt;
+    if (PD.blink > 0) { PD.blink -= rdt; heroM.visible = PD.blink <= 0 || Math.floor(PD.blink * 14) % 2 === 0; }
     if (PD.type === 'pas') {
       const b = PD.beats, i = Math.min(PD.i, b.length - 1), foot = (sd, out) => out.set(sd ? -PAS_FOOT : PAS_FOOT, BALL_R, PAS_Z + 0.6);
       const live = !PD.over && b.length > 0;
@@ -1418,41 +1436,57 @@ export function createMatch(env) {
         props.spots.forEach((m, sd) => (m.material.opacity = sd === b[i].s ? 1 : 0.3));
       }
       if (!live) props.closing.visible = false;
-    } else if (PD.type === 'kos') {
-      PD.tread = (KOS_V * now) / 1000;
-      PD.x += (laneX(PD.lane) - PD.x) * (1 - Math.exp(-rdt / 0.035));
-      heroM.position.x = PD.x; heroM.rotation.z = clamp(-(laneX(PD.lane) - PD.x) * 0.45, -0.3, 0.3);
-      if (PD.blink > 0) { PD.blink -= rdt; heroM.visible = PD.blink <= 0 || Math.floor(PD.blink * 14) % 2 === 0; }
-      camTarget.pos.x = PD.x * 0.35; camTarget.look.x = PD.x * 0.35;
+    } else if (PD.type === 'isik') {
+      const L = PD.over ? null : PD.light, locked = now < PD.lockUntil;
+      props.pods.forEach((p, i) => {
+        const lit = !!L && now >= L.on && now < L.on + L.life && (i === L.pod || i === L.decoy);
+        const col = lit ? (i === L.decoy ? LAMP.red : L.gold ? LAMP.gold : LAMP.on) : locked ? LAMP.locked : LAMP.off;
+        const k = lit ? clamp((now - L.on) / L.life, 0, 1) : 0;
+        p.top.material.color.setHex(col);
+        p.ring.visible = lit && i === L.pod; p.ring.scale.setScalar(0.82 + (1 - k) * 0.95); p.ring.material.color.setHex(col); p.ring.material.opacity = 0.45 + 0.55 * k;
+        p.glow.visible = lit; p.glow.material.color.setHex(col); p.glow.scale.setScalar(1.9 + Math.sin(simTime * 14) * 0.14); p.glow.material.opacity = locked ? 0.3 : 0.8;
+        if (PD.pop[i] > 0) PD.pop[i] = Math.max(0, PD.pop[i] - rdt * 4);
+        p.g.scale.setScalar(1 + PD.pop[i] * 0.5);
+      });
+      // he darts to the lamp that was tapped
+      const dx = PD.to.x - heroM.position.x, dz = PD.to.z - heroM.position.z, d = Math.hypot(dx, dz);
+      if (d > 0.06) {
+        const s = Math.min(d, 12 * rdt); heroM.position.x += (dx / d) * s; heroM.position.z += (dz / d) * s;
+        let turn = Math.atan2(dx, dz) - heroM.rotation.y; turn = Math.atan2(Math.sin(turn), Math.cos(turn)); heroM.rotation.y += turn * Math.min(1, rdt * 22);
+        if (hero.cur !== hero.A.run && !PD.over) hero.play('run', { fade: 0.06, speed: 1.6 });
+      } else if (hero.cur === hero.A.run) hero.play('idle', { fade: 0.16 });
+      heroM.rotation.z = PD.wob > 0 ? Math.sin(simTime * 42) * 0.14 * (PD.wob / 0.35) : 0;
+    } else {
+      const ph = PD.phases.find((x) => now < x.end) || PD.phases[PD.phases.length - 1];
+      const light = PD.epoch === null || !ph || now < ph.amber ? 'on' : now < ph.red ? 'gold' : 'red';
+      const run = PD.hold && !PD.down && !PD.over && light !== 'red';
+      PD.v = run ? Math.min(PD.vmax, PD.v0 + ((PD.vmax - PD.v0) * Math.max(0, now - PD.holdAt)) / PD.ramp) : PD.v * Math.exp(-rdt / 0.07);
+      const back = Math.min(PD.slip, 12 * rdt); PD.slip -= back;
+      const el = clamp((now - PD.last) / 1000, 0, 0.25); PD.last = now;   // by the drill clock: a slow frame does not shorten the run
+      PD.tread = Math.max(0, PD.tread + PD.v * el - back);
+      if (PD.v > 0.5) hero.play('run', { fade: 0.12, speed: clamp(PD.v / heroRun.ground, 0.55, 1.7) });
+      else if (hero.cur === hero.A.run && !PD.over) hero.play('idle', { fade: 0.2 });
+      heroM.rotation.z = PD.wob > 0 ? Math.sin(simTime * 42) * 0.14 * (PD.wob / 0.4) : 0;
+      heroM.rotation.x += ((PD.v / PD.vmax) * 0.14 - heroM.rotation.x) * Math.min(1, rdt * 8);
+      fovTarget = cam.fov + 7 * (PD.v / PD.vmax);
+      // the signal round his feet: lime, then amber with a ring closing on it, then red
+      const col = LAMP[light], pulse = light === 'red' ? 0.75 + Math.sin(simTime * 16) * 0.25 : 1;
+      props.aura.material.color.setHex(col); props.aura.scale.setScalar(1.25); props.aura.material.opacity = pulse;
+      props.auraGlow.material.color.setHex(col); props.auraGlow.scale.setScalar(2.6); props.auraGlow.material.opacity = 0.5 * pulse;
+      props.auraCue.visible = light === 'gold';
+      if (light === 'gold') { const k = clamp((ph.red - now) / (ph.red - ph.amber), 0, 1); props.auraCue.material.color.setHex(col); props.auraCue.scale.setScalar(1.25 * (1 + k * 1.6)); props.auraCue.material.opacity = 0.4 + 0.6 * (1 - k); }
       // the ball at his feet
-      const ph = hero.A.run.time * ((Math.PI * 2) / heroRun.dur), moving = PD.epoch !== null && PD.frozen === null;
-      pos.set(PD.x + Math.sin(ph) * 0.1, BALL_R, RUN_Z + 1.6 + (moving ? Math.sin(ph * 2) * 0.2 : 0)); if (moving) ball.rotation.x += (KOS_V / BALL_R) * dt * 0.5;
-      // what stands in the lanes, from the pool
+      const moving = PD.v > 0.5, a = hero.A.run.time * ((Math.PI * 2) / heroRun.dur);
+      pos.set(Math.sin(a) * (moving ? 0.1 : 0), BALL_R, RUN_Z + 1.3 + (moving ? 0.3 + Math.sin(a * 2) * 0.2 : 0)); ball.rotation.x += (PD.v / BALL_R) * rdt * 0.5;
+      // cones by the lane, every few metres of turf
       let n = 0;
-      for (let j = 0; j < PD.rows.length && n < POOL; j++) {
-        const o = PD.rows[j], z = RUN_Z + ((o.t - now) / 1000) * KOS_V;
-        if (z < RUN_Z - 4.5 || z > RUN_Z + 19) continue;
-        for (const l of o.lanes) {
-          if (n >= POOL) break;
-          const g = props.pool[n++], kn = PD.knock[j]; g.visible = true; g.children.forEach((c, q) => (c.visible = q === o.look % 4));
-          g.position.set(laneX(l), 0, z); g.rotation.set(0, 0, 0);
-          if (kn && kn.lane === l) { const k = simTime - kn.at; g.position.y = Math.max(0, 3.2 * k - 5 * k * k); g.position.z += 5 * k; g.rotation.x = 7 * k; if (k > 1) g.visible = false; }
-        }
+      for (let m = Math.ceil((PD.tread - 4.5) / CONE_M) * CONE_M; m < PD.tread + 19 && n + 1 < POOL; m += CONE_M) {
+        for (const sd of [-1, 1]) { const g = props.pool[n++]; g.visible = true; g.position.set(sd * (LANE * 1.5 + 0.55), 0, RUN_Z + m - PD.tread); }
       }
       for (; n < POOL; n++) props.pool[n].visible = false;
-      const fz = RUN_Z + ((PD.endT - now) / 1000) * KOS_V; props.finish.visible = fz > RUN_Z - 6 && fz < RUN_Z + 19; props.finish.position.z = fz;
-      if (PD.over === 'done' && fz < RUN_Z - 1.5 && hero.cur === hero.A.run) { PD.frozen = now; hero.play('cheer', { fade: 0.3 }); }
       props.dashTex.offset.y = -(PD.tread / 2) % 1;
-    } else {
-      PD.tread += (PD.steps * RUNG - PD.tread) * (1 - Math.exp(-rdt / 0.06));
-      PD.runT += (PD.runTarget - PD.runT) * (1 - Math.exp(-rdt / 0.05));
-      if (hero.cur === hero.A.run) { hero.A.run.timeScale = 0; hero.A.run.time = PD.runT % heroRun.dur; if (simTime - PD.stepAt > 0.5 && !PD.over) hero.play('idle', { fade: 0.25 }); }
-      if (PD.wob > 0) PD.wob -= rdt; if (PD.gasp > 0) PD.gasp -= rdt;
-      heroM.rotation.z = PD.wob > 0 ? Math.sin(simTime * 42) * 0.14 * (PD.wob / 0.4) : 0;
-      heroM.rotation.x += ((PD.gasp > 0 ? 0.32 : 0) - heroM.rotation.x) * Math.min(1, rdt * 8);
-      props.ladderTex.offset.y = -(PD.tread / RUNG) % 1;
+      pitchTex.offset.y = -(PD.tread / PL) % 1;
     }
-    if (PD.type !== 'pas') pitchTex.offset.y = -(PD.tread / PL) % 1;
   }
 
   // -------------------------------------------------------------- per-frame
@@ -1581,7 +1615,7 @@ export function createMatch(env) {
     updateKick(dt); updateDefense(dt); updatePass(dt); poseRival();
     if (S.phase === 'pass') on.ring(tri(P.t, PASS_PERIOD));
     keeper.update(dt, time, flight.active ? ballHolder.position : null);
-    heroFeet.on = hero.cur !== hero.A.slideR && hero.cur !== hero.A.slideL && !(PD && PD.type !== 'pas'); heroFeet.apply(dt);
+    heroFeet.on = hero.cur !== hero.A.slideR && hero.cur !== hero.A.slideL && !(PD && PD.type !== 'pas');   // he darts and runs on the spot in the other drills heroFeet.apply(dt);
     if (rivalM.visible) { rivalFeet.on = rival.cur !== rival.A.hurdle; rivalFeet.apply(dt); }
     for (const x of mates) if (x.m.visible) { x.feet.apply(dt); x.m.position.y = 0; x.ground.apply(); }
     for (const x of wall) if (x.m.visible) x.feet.apply(dt);
@@ -1660,7 +1694,7 @@ export function createMatch(env) {
     timing: () => (S.phase === 'pass' ? passTiming() : Math.round(defTiming(heroM.position.z - D.z))),
     tackle,
     passTo,
-    /** Training pitch: the prop drills (duvar pası, slalom, merdiven). */
+    /** Training pitch: the prop drills (duvar pası, ışık avı, dur kalk). */
     drill: propDrill,
     setPaused(p) { paused = !!p; if (!paused) clock.getDelta(); },
     /** Resolves once every shader is compiled and the scene is drawing. */
@@ -1672,9 +1706,11 @@ export function createMatch(env) {
       const px = (v) => { const q = v.clone().project(camera); return { x: (q.x * 0.5 + 0.5) * W, y: (-q.y * 0.5 + 0.5) * H }; };
       return { k: SWIPE.K, ball: px(shot.B0), targets: targets.filter((tg) => tg.d && tg.pop < 0).map((tg) => ({ ...px(tg.m.position), gold: tg.d.gold })) };
     },
-    __beats: () => PD && PD.beats, __rows: () => PD && PD.rows,   // test hooks: the script the drill was given
+    __beats: () => PD && PD.beats, __phases: () => PD && PD.phases,   // test hooks: the script the drill was given
     /** Test hook: where a prop drill is. */
-    propState: () => PD && { type: PD.type, started: PD.epoch !== null, now: pdNow(), i: PD.i, lane: PD.lane, steps: PD.steps, over: PD.over },
+    propState: () => PD && { type: PD.type, started: PD.epoch !== null, now: pdNow(), i: PD.i, light: PD.light, hits: PD.hits, v: PD.v, tread: PD.tread, over: PD.over },
+    /** Test hook: where the lamps of ışık avı are on the screen, px. */
+    podPx: () => (props ? props.pods.map((p) => { const q = p.g.position.clone().project(camera); return { x: (q.x * 0.5 + 0.5) * W, y: (-q.y * 0.5 + 0.5) * H }; }) : []),
     /** Test hook: what the last frame drew. */
     stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, programs: renderer.info.programs.length, textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries }),
     dispose() {

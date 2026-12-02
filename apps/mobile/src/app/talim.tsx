@@ -16,8 +16,8 @@ import { BadgeCard, ResultBackdrop, RewardCard, Sparkles } from '../ui/drills/re
 import { DuvarPasi } from '../ui/drills/DuvarPasi.tsx';
 import { Hedef } from '../ui/drills/Hedef.tsx';
 import { HowTo, HowToSteps } from '../ui/drills/HowTo.tsx';
-import { Merdiven } from '../ui/drills/Merdiven.tsx';
-import { Slalom } from '../ui/drills/Slalom.tsx';
+import { DurKalk } from '../ui/drills/DurKalk.tsx';
+import { Isik } from '../ui/drills/Isik.tsx';
 import { Omuz } from '../ui/drills/Omuz.tsx';
 import { openEnergySheet } from '../ui/energy.tsx';
 import { Icon } from '../ui/Icon.tsx';
@@ -29,11 +29,11 @@ import { bootIcon, Bubble, Ico, Segments } from '../ui/sade.tsx';
 // Talim: one of Burak abi's mini games (antrenman doc, decision 1A). Gelişim
 // starts the drill (the server spends the free drill or the energy and hands out
 // the seed), this screen plays it and shows what it paid. Closing early sends what
-// was played so far. Hedef şut and omuz oku are played on the 3D training pitch.
+// was played so far. Every game is played on the 3D training pitch.
 // "Tekrar" starts the next round after a one-beat countdown; with no free drill and
 // no energy left it starts a serbest antrenman, which pays nothing but keeps the record.
 
-const GAMES = { sut: Hedef, pas: DuvarPasi, hiz: Slalom, fizik: Merdiven, omuz: Omuz } as const;
+const GAMES = { sut: Hedef, pas: DuvarPasi, hiz: Isik, fizik: DurKalk, omuz: Omuz } as const;
 const GRADE_KEY = { mukemmel: 'train.grade.mukemmel', iyi: 'train.grade.iyi', kacti: 'train.grade.kacti' } as const;
 const COUNT_MS = 700;
 
@@ -174,8 +174,8 @@ const RESULT_SFX: SfxId[] = ['count_tick', 'whistle_start', ...STAR_SFX, 'card_p
 const GAME_SFX: Record<DrillKey, SfxId[]> = {
   sut: ['kick', 'kick_power', 'net', 'post', 'can_hit', 'unlock', 'error'],
   pas: ['kick', 'kick_power', 'wall_thud', 'error', 'unlock'],
-  hiz: ['lane_whoosh', 'crate_bump', 'shop_bell'],
-  fizik: ['stair_step', 'out_of_breath', 'whistle_end'],
+  hiz: ['star_pop_1', 'star_pop_2', 'star_pop_3', 'unlock', 'error', 'whistle_end'],
+  fizik: ['lane_whoosh', 'count_tick', 'whistle_start', 'crate_bump', 'whistle_end'],
   omuz: ['ball_steal', 'dribble_past', 'unlock', 'kick'],
 };
 

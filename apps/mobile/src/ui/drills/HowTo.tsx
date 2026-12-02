@@ -125,39 +125,81 @@ function PasDemo() {
   );
 }
 
-// Slalom: something comes down the lane, tap a side to switch lanes.
-function KosDemo() {
-  const p = useLoop(2800);
+const AMBER = '#FFC04A';
+/** A lamp of a demo: dark, and lit in `color` between two moments of the loop. */
+function Lamp({ p, x, y, r = 20, on, color = colors.l600 }: { p: SharedValue<number>; x: number; y: number; r?: number; on?: [number, number][]; color?: string }) {
   return (
     <>
-      {[105, 175].map(x => <View key={x} style={{ position: 'absolute', left: x - 1, top: 0, bottom: 0, width: 2, backgroundColor: colors.line }} />)}
-      <Mover p={p} x={140} y={[[0, 0.85], [-20, 190]]} size={{ w: 30, h: 26 }}>
-        <View style={{ flex: 1, borderRadius: 4, backgroundColor: '#FF7A2E', borderWidth: 2, borderColor: '#F2F2EE' }} />
-      </Mover>
-      <Mover p={p} x={[[0, 0.3, 0.38, 0.82, 0.92], [140, 140, 70, 70, 140]]} y={130} size={{ w: 44, h: 50 }}>{img(ICONS.oyuncuKosu, 44, 50)}</Mover>
-      <Ripple p={p} x={44} y={128} at={0.3} />
-      <Hand p={p} x={[[0, 0.18, 0.5], [60, 44, 44]]} y={[[0, 0.18, 0.26, 0.3, 0.36], [156, 150, 150, 128, 146]]} opacity={[[0.1, 0.18, 0.5, 0.6], [0, 1, 1, 0]]} />
+      <View style={{ position: 'absolute', left: x - r, top: y - r, width: r * 2, height: r * 2, borderRadius: r, borderWidth: 3, borderColor: '#1A1A1A', backgroundColor: '#2B3023' }} />
+      {on?.map(([from, to], i) => (
+        <Mover key={i} p={p} x={x} y={y} size={{ w: r * 2, h: r * 2 }} opacity={[[from - 0.001, from, to, to + 0.02], [0, 1, 1, 0]]}>
+          <View style={{ flex: 1, borderRadius: r, backgroundColor: color, borderWidth: 3, borderColor: 'rgba(255,255,255,.55)' }} />
+        </Mover>
+      ))}
     </>
   );
 }
 
-// Merdiven: left, right, in turn; a rung of the ladder each time.
-function MerdivenDemo() {
-  const p = useLoop(2600);
-  const taps = [0.12, 0.37, 0.62, 0.87];
-  const L = { x: 72, y: 140 }, R = { x: 208, y: 140 };
-  const up = (d: number): Frames => [[0, ...taps.flatMap(a => [a, a + 0.04]), 0.95, 1], [0, ...taps.flatMap((_, i) => [i * d, (i + 1) * d]), 4 * d, 4 * d]];
+// Işık avı: a lamp lights up, tap it and he darts there; the red one is left alone.
+function IsikDemo() {
+  const p = useLoop(3800);
+  const pods = [{ x: 196, y: 44 }, { x: 236, y: 104 }, { x: 196, y: 164 }, { x: 84, y: 164 }, { x: 44, y: 104 }, { x: 84, y: 44 }];
+  const A = pods[0]!, B = pods[3]!, red = pods[1]!;
   return (
     <>
-      {[0, 1, 2, 3, 4].map(i => <View key={i} style={{ position: 'absolute', left: 104, top: 112 - i * 18, width: 72, height: 4, borderRadius: 2, backgroundColor: '#F2C94C' }} />)}
-      <Mover p={p} x={123} y={[up(-18)[0], up(-18)[1].map(v => 92 + v)]} opacity={[[0, 0.94, 0.97, 1], [1, 1, 0, 0]]} size={{ w: 34, h: 40 }}>{img(ICONS.oyuncuKosu, 34, 40)}</Mover>
-      <Spot x={L.x} y={L.y} r={20}><T w={600} size={12} color={colors.g200}>{t('talim.left')}</T></Spot>
-      <Spot x={R.x} y={R.y} r={20}><T w={600} size={12} color={colors.g200}>{t('talim.right')}</T></Spot>
-      {taps.map((a, i) => <Ripple key={i} p={p} x={i % 2 ? R.x : L.x} y={i % 2 ? R.y : L.y} at={a} />)}
+      {pods.map((q, i) => (
+        <Lamp key={i} p={p} x={q.x} y={q.y} on={q === A ? [[0.08, 0.26]] : q === B ? [[0.44, 0.66]] : q === red ? [] : undefined} />
+      ))}
+      <Lamp p={p} x={red.x} y={red.y} on={[[0.44, 0.66]]} color={colors.bad} />
+      <Ripple p={p} x={A.x} y={A.y} at={0.26} />
+      <Ripple p={p} x={B.x} y={B.y} at={0.66} />
+      <Mover p={p} x={[[0, 0.27, 0.36, 0.67, 0.78, 0.96, 1], [140, 140, A.x - 22, A.x - 22, B.x + 22, B.x + 22, 140]]} y={[[0, 0.27, 0.36, 0.67, 0.78, 0.96, 1], [100, 100, A.y + 6, A.y + 6, B.y - 10, B.y - 10, 100]]} size={{ w: 38, h: 44 }}>
+        {img(ICONS.oyuncuKosu, 38, 44)}
+      </Mover>
       <Hand
         p={p}
-        x={[[0, 0.12, 0.2, 0.3, 0.37, 0.45, 0.55, 0.62, 0.7, 0.8, 0.87, 0.95, 1], [L.x, L.x, L.x, R.x, R.x, R.x, L.x, L.x, L.x, R.x, R.x, R.x, L.x]]}
-        y={[[0, 0.08, 0.12, 0.17, 0.33, 0.37, 0.42, 0.58, 0.62, 0.67, 0.83, 0.87, 0.92, 1], [156, 156, L.y, 156, 156, R.y, 156, 156, L.y, 156, 156, R.y, 156, 156]]}
+        x={[[0, 0.18, 0.3, 0.56, 0.72, 1], [150, A.x, A.x, B.x, B.x, 150]]}
+        y={[[0, 0.18, 0.22, 0.26, 0.31, 0.56, 0.62, 0.66, 0.71, 1], [130, A.y + 22, A.y + 22, A.y, A.y + 20, B.y + 18, B.y + 18, B.y, B.y + 18, 130]]}
+      />
+    </>
+  );
+}
+
+// Dur kalk: hold while the signal is green, let go as the amber runs out, stand still on red.
+function DurDemo() {
+  const p = useLoop(4200);
+  const lamp = { x: 140, y: 30 }, btn = { x: 140, y: 162 };
+  const amber = 0.4, red = 0.58, green = 0.86, let_go = 0.54;
+  return (
+    <>
+      <View style={{ position: 'absolute', left: 24, right: 24, top: 104, height: 2, backgroundColor: colors.line }} />
+      <Mover p={p} x={lamp.x} y={lamp.y} size={{ w: 96, h: 36 }} opacity={[[amber - 0.001, amber, green - 0.001, green], [1, 0, 0, 1]]}>
+        <View style={{ flex: 1, borderRadius: 18, backgroundColor: colors.l600, alignItems: 'center', justifyContent: 'center' }}><T w={700} size={15} color={colors.ink}>{t('talim.signal.green')}</T></View>
+      </Mover>
+      <Mover p={p} x={lamp.x} y={lamp.y} size={{ w: 96, h: 36 }} opacity={[[amber - 0.001, amber, red - 0.001, red], [0, 1, 1, 0]]}>
+        <View style={{ flex: 1, borderRadius: 18, backgroundColor: AMBER, overflow: 'hidden' }} />
+      </Mover>
+      {/* the amber runs out */}
+      <Mover p={p} x={[[amber, red], [lamp.x + 96, lamp.x]]} y={lamp.y} size={{ w: 96, h: 36 }} opacity={[[amber - 0.001, amber, red - 0.001, red], [0, 1, 1, 0]]}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(13,13,13,.5)' }} />
+      </Mover>
+      <View style={{ position: 'absolute', left: lamp.x + 48, top: lamp.y - 20, width: 100, height: 40, backgroundColor: colors.s1 }} />
+      <Mover p={p} x={lamp.x} y={lamp.y} size={{ w: 96, h: 36 }} opacity={[[red - 0.001, red, green - 0.001, green], [0, 1, 1, 0]]}>
+        <View style={{ flex: 1, borderRadius: 18, backgroundColor: colors.bad, alignItems: 'center', justifyContent: 'center' }}><T w={700} size={15} color={colors.ink}>{t('talim.signal.red')}</T></View>
+      </Mover>
+      {/* he picks up speed through the hold and stands still on red */}
+      <Mover p={p} x={[[0, 0.1, 0.3, let_go, let_go + 0.03, 0.95, 1], [44, 44, 104, 216, 224, 224, 44]]} y={78} opacity={[[0, 0.02, 0.95, 0.98], [0, 1, 1, 0]]} size={{ w: 44, h: 50 }}>
+        {img(ICONS.oyuncuKosu, 44, 50)}
+      </Mover>
+      <Spot x={btn.x} y={btn.y} r={24} />
+      <Ripple p={p} x={btn.x} y={btn.y} at={0.1} />
+      <Mover p={p} x={btn.x} y={btn.y} size={{ w: 48, h: 48 }} opacity={[[0.1 - 0.001, 0.1, let_go, let_go + 0.02], [0, 1, 1, 0]]}>
+        <View style={{ flex: 1, borderRadius: 24, borderWidth: 3, borderColor: colors.l600, backgroundColor: 'rgba(207,253,92,.16)' }} />
+      </Mover>
+      <Hand
+        p={p}
+        x={btn.x}
+        y={[[0, 0.06, 0.1, let_go, let_go + 0.05, 0.95, 1], [btn.y + 26, btn.y + 22, btn.y, btn.y, btn.y + 24, btn.y + 24, btn.y + 26]]}
       />
     </>
   );
@@ -290,7 +332,7 @@ function MacSavunmaDemo() {
 
 const DEMOS: Record<HowToKind, () => ReactNode> = {
   // Hedef şut and omuz oku are played with the match's strokes, so they show the match's demos.
-  sut: MacSutDemo, pas: PasDemo, hiz: KosDemo, fizik: MerdivenDemo, omuz: MacSavunmaDemo, mSwipeShot: MacSutDemo, mSwipePass: MacPasDemo, mSwipeSlide: MacSavunmaDemo,
+  sut: MacSutDemo, pas: PasDemo, hiz: IsikDemo, fizik: DurDemo, omuz: MacSavunmaDemo, mSwipeShot: MacSutDemo, mSwipePass: MacPasDemo, mSwipeSlide: MacSavunmaDemo,
 };
 
 /** The game's two or three steps as numbered chips (the demo card and the countdown show them). */

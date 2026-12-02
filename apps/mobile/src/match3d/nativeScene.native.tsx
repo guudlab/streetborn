@@ -66,6 +66,7 @@ function createBridge(inject: (js: string) => void, onFail: (e: unknown) => void
     sim: () => {},
     propState: () => null,
     drillPx: () => ({ k: 1, ball: { x: 0, y: 0 }, targets: [] }),
+    podPx: () => [],
     stats: () => ({ calls: 0, triangles: 0, programs: 0, textures: 0, geometries: 0 }),
     dispose: () => call('dispose'),
   };
