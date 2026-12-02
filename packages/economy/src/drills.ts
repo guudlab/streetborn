@@ -4,7 +4,7 @@ import { STAT_NAMES, type DrillGrade, type StatName } from './training.ts';
 
 // Burak abi's mini games, one per stat (antrenman doc, decision 1A): hedef şut
 // (shooting, on the 3D pitch; it replaced teneke devirme), duvar pası (passing),
-// bakkala koş (pace) and merdiven (stamina).
+// ışık avı (pace; it replaced slalom) and dur kalk (stamina; it replaced merdiven).
 // The server hands out a seed, the app plays the game with these functions and
 // sends the raw inputs back, and the `train` Edge Function scores them again with
 // the same code. Integer math only, so both sides agree to the point.
@@ -188,117 +188,220 @@ export function pasScore(seed: number, tier: Tier, taps: readonly Tap[]): number
 }
 
 // ---------------------------------------------------------------------------
-// Bakkala koş: run down the mahalle in three lanes and dodge what comes (crates,
-// a cat, a parked bike). A switch takes KOS_SWITCH_MS, so it has to start that
-// early. The third bump ends the run; the score is how many were passed.
+// Işık avı (pace, 3D pitch): six lamps on the turf around the player, one lights
+// up at a time; tap it and he darts to it. 25 seconds. A lamp tapped quickly pays
+// double, hits in a row multiply the points (×2 from the fifth, ×3 from the tenth)
+// and a gold lamp pays double again but goes out sooner. Lamps stay on for less
+// and less time. Later a red lamp lights up beside the right one: a tap on it, or on
+// any dark lamp, ends the run of hits and locks the lamps for a moment. A lamp left
+// alone goes out and ends the run of hits too.
 // ---------------------------------------------------------------------------
 
-export const KOS_OBSTACLES = 24;
-export const KOS_FIRST = 1800;
-export const KOS_SWITCH_MS = 80;
-export const KOS_LIVES = 3;
-export const KOS_LANES = 3;
+export const ISIK_MS = 25_000;
+export const ISIK_PODS = 6;
+export const ISIK_FIRST = 700;
+/** Dark time between two lamps, ms. */
+const ISIK_GAP = 140;
+/** How long the first lamp stays on, by tier; each next one 15 ms less, down to the floor. */
+const ISIK_LIFE = [1300, 1150, 1000] as const;
+const ISIK_LIFE_MIN = [800, 700, 620] as const;
+const ISIK_LIFE_STEP = 15;
+/** A tap this soon after the lamp came on is a quick one: double points. */
+export const ISIK_FAST = 480;
+/** Nobody reacts faster than this: such a tap was a guess, and counts as a wrong one. */
+const ISIK_MIN_REACT = 100;
+/** A wrong tap locks the lamps for this long. */
+export const ISIK_LOCK = 450;
+export const ISIK_STREAK_STEP = 5;
+export const ISIK_MULT_MAX = 3;
+/** The lamp index from which a red one may light up too, and how often (%), by tier. */
+const ISIK_DECOY_FROM = [10, 6, 3] as const;
+const ISIK_DECOY_PCT = [30, 40, 50] as const;
+const ISIK_GOLD_FROM = 4;
+const ISIK_GOLD_PCT = 12;
 
-export interface Obstacle { t: number; /** Blocked lanes, 0..2. */ lanes: number[]; /** Which picture, 0..3. */ look: number }
-export interface Move { t: number; d: -1 | 1 }
-export interface KosRun { lane: number; passed: number; hits: number; /** Index of the next obstacle. */ next: number; over: boolean }
+export interface IsikLight {
+  /** Which lamp of the round this is, from 0. */
+  k: number;
+  pod: number; on: number; life: number; gold: boolean;
+  /** The lamp that is red meanwhile, or −1. */
+  decoy: number;
+}
+export interface IsikRun {
+  /** The lamp that is on or comes on next; null once the round has no more. */
+  light: IsikLight | null;
+  streak: number; score: number; hits: number;
+  /** Taps before this time are ignored (a wrong tap locked the lamps). */
+  lockUntil: number;
+}
+export interface IsikTap { t: number; /** The lamp that was tapped, 0..5. */ i: number }
+export type IsikResult = 'hit' | 'fast' | 'wrong' | 'decoy' | 'ignored';
 
-export function kosObstacles(seed: number, tier: Tier): Obstacle[] {
-  const next = rng(`kos:${seed}`);
-  const out: Obstacle[] = [];
-  for (let j = 0; j < KOS_OBSTACLES; j++) {
-    const t = KOS_FIRST + j * (800 - 100 * tier) + (tier > 0 ? next(161) - 80 : 0);
-    let lanes: number[];
-    if (next(100) < 25 + 10 * tier) {
-      const free = next(3);
-      lanes = [0, 1, 2].filter(l => l !== free);
-    } else {
-      lanes = [next(3)];
-    }
-    out.push({ t, lanes, look: next(4) });
+/** The k-th lamp, coming on at `on`: never the one before it. Null when the round is over by then. */
+function isikLight(seed: number, tier: Tier, k: number, on: number, prev: number): IsikLight | null {
+  if (on >= ISIK_MS) return null;
+  const next = rng(`isik:${seed}:${k}`);
+  const free = Array.from({ length: ISIK_PODS }, (_, i) => i).filter((i) => i !== prev);
+  const pod = free[next(free.length)]!;
+  const gold = k >= ISIK_GOLD_FROM && next(100) < ISIK_GOLD_PCT;
+  const others = free.filter((i) => i !== pod);
+  const decoy = k >= ISIK_DECOY_FROM[tier] && next(100) < ISIK_DECOY_PCT[tier] ? others[next(others.length)]! : -1;
+  const base = Math.max(ISIK_LIFE_MIN[tier], ISIK_LIFE[tier] - ISIK_LIFE_STEP * k);
+  return { k, pod, on, life: gold ? Math.trunc((base * 7) / 10) : base, gold, decoy };
+}
+
+export const isikStart = (seed: number, tier: Tier): IsikRun => ({ light: isikLight(seed, tier, 0, ISIK_FIRST, -1), streak: 0, score: 0, hits: 0, lockUntil: 0 });
+
+export const isikMult = (streak: number) => Math.min(ISIK_MULT_MAX, 1 + Math.trunc(streak / ISIK_STREAK_STEP));
+
+/** Puts out every lamp whose time has run out by `now`; `expired`: how many went out. */
+export function isikAdvance(seed: number, tier: Tier, run: IsikRun, now: number): { run: IsikRun; expired: number } {
+  let { light, streak } = run, expired = 0;
+  while (light && light.on + light.life <= now) {
+    expired++; streak = 0;
+    light = isikLight(seed, tier, light.k + 1, light.on + light.life + ISIK_GAP, light.pod);
   }
+  return expired ? { run: { ...run, light, streak }, expired } : { run, expired };
+}
+
+export function isikTap(seed: number, tier: Tier, before: IsikRun, tap: IsikTap): { run: IsikRun; result: IsikResult; points: number } {
+  const run = isikAdvance(seed, tier, before, tap.t).run, light = run.light;
+  if (!light || tap.t > ISIK_MS || tap.t < run.lockUntil || tap.t < light.on) return { run, result: 'ignored', points: 0 };
+  const react = tap.t - light.on;
+  if (tap.i !== light.pod || react < ISIK_MIN_REACT) {
+    return { run: { ...run, streak: 0, lockUntil: tap.t + ISIK_LOCK }, result: tap.i === light.decoy ? 'decoy' : 'wrong', points: 0 };
+  }
+  const fast = react <= ISIK_FAST;
+  const points = (fast ? 2 : 1) * (light.gold ? 2 : 1) * isikMult(run.streak);
+  return {
+    run: { ...run, light: isikLight(seed, tier, light.k + 1, tap.t + ISIK_GAP, light.pod), streak: run.streak + 1, score: run.score + points, hits: run.hits + 1 },
+    result: fast ? 'fast' : 'hit', points,
+  };
+}
+
+export function isikScore(seed: number, tier: Tier, taps: readonly IsikTap[]): number {
+  let run = isikStart(seed, tier);
+  for (const tap of taps) run = isikTap(seed, tier, run, tap).run;
+  return run.score;
+}
+
+// ---------------------------------------------------------------------------
+// Dur kalk (stamina, 3D pitch): stop-start sprints on Burak abi's signal, 25
+// seconds. Hold to run: he picks up speed the longer the hold lasts, so the last
+// metres before a stop are the richest. Green turns amber for a short, visible
+// countdown and then red; whoever is still running a moment into the red (or sets
+// off before the green) is caught: he loses a life and some ground, and has to
+// press again. The third time ends the round. The score is the metres covered.
+// ---------------------------------------------------------------------------
+
+export const DUR_MS = 25_000;
+export const DUR_LIVES = 3;
+/** Speed in mm/s as a hold begins and at full pace, and the ms it takes to get there. */
+export const DUR_V0 = 2500;
+export const DUR_VMAX = 10_000;
+export const DUR_RAMP = 2000;
+/** Ground lost when caught, mm. */
+export const DUR_BACK = 5000;
+/** How far into the red a hold is still forgiven (he needs a step to stop), ms, by tier. */
+const DUR_GRACE = [180, 150, 120] as const;
+/**
+ * Every round has the same greens and reds in a different order (seven greens, amber
+ * included, and the six reds between them: 25 s in all), so no seed has more running time
+ * than another. The round ends as the last green would turn red.
+ */
+const DUR_GREENS = [1700, 1950, 2200, 2500, 2800, 3050, 3300] as const;
+const DUR_REDS = [1000, 1100, 1200, 1300, 1400, 1500] as const;
+/** The amber at the end of a green, ms, lowest and highest, by tier. */
+const DUR_AMBER = [[600, 900], [480, 800], [380, 700]] as const;
+
+/** One go of the signal: green from `green`, amber from `amber`, red from `red` until `end`. */
+export interface DurPhase { green: number; amber: number; red: number; end: number }
+/** A press (s 1) or a release (s 0) of the run button. */
+export type DurTap = Tap;
+export interface DurRun {
+  /** Ground covered, mm. */
+  dist: number;
+  /** Speed right now, mm/s. */
+  speed: number;
+  lives: number;
+  /** When he was caught, ms. */
+  caught: number[];
+  /** The finger is down and it counts (not cancelled by a catch). */
+  running: boolean;
+  /** The round ended early: the last life went. */
+  over: boolean;
+}
+
+export const durGrace = (tier: Tier) => DUR_GRACE[tier];
+
+export function durPhases(seed: number, tier: Tier): DurPhase[] {
+  const next = rng(`durkalk:${seed}`);
+  const shuffled = (list: readonly number[]) => {
+    const a = [...list];
+    for (let i = a.length - 1; i > 0; i--) { const j = next(i + 1); [a[i], a[j]] = [a[j]!, a[i]!]; }
+    return a;
+  };
+  const greens = shuffled(DUR_GREENS), reds = shuffled(DUR_REDS), [lo, hi] = DUR_AMBER[tier];
+  const out: DurPhase[] = [];
+  let t = 0;
+  greens.forEach((g, i) => {
+    const red = t + g, end = red + (reds[i] ?? 0);
+    out.push({ green: t, amber: red - (lo + next(hi - lo + 1)), red, end });
+    t = end;
+  });
   return out;
 }
 
-export const kosStart = (): KosRun => ({ lane: 1, passed: 0, hits: 0, next: 0, over: false });
+/** Ground covered by a hold of h ms, mm: the speed climbs evenly to full pace and stays there. */
+export function durDist(h: number): number {
+  if (h <= 0) return 0;
+  const r = Math.min(h, DUR_RAMP);
+  return Math.trunc((DUR_V0 * r + Math.trunc(((DUR_VMAX - DUR_V0) * r * r) / (2 * DUR_RAMP))) / 1000) + Math.trunc((DUR_VMAX * (h - r)) / 1000);
+}
 
-/** Lane after the moves made up to time t (the starting lane is the middle one). */
-export function kosLane(moves: readonly Move[], t: number): number {
-  let lane = 1;
-  for (const m of moves) {
-    if (m.t > t) break;
-    lane = Math.max(0, Math.min(KOS_LANES - 1, lane + m.d));
+/** The signal at time t. `left`: how much of the amber is left, 1 → 0 (0 outside it). */
+export function durSignal(phases: readonly DurPhase[], t: number): { light: 'green' | 'amber' | 'red'; left: number } {
+  const p = phases.find((x) => t < x.end) ?? phases[phases.length - 1]!;
+  if (t >= p.red) return { light: 'red', left: 0 };
+  if (t >= p.amber) return { light: 'amber', left: Math.trunc(((p.red - t) * 1000) / (p.red - p.amber)) };
+  return { light: 'green', left: 0 };
+}
+
+/** Where the run stands at `now`, from every press and release so far. */
+export function durAt(phases: readonly DurPhase[], tier: Tier, taps: readonly DurTap[], now: number): DurRun {
+  const until = Math.min(now, DUR_MS), grace = DUR_GRACE[tier];
+  // The holds: a press up to its release (or up to now).
+  const holds: [number, number][] = [];
+  let down: number | null = null;
+  for (const tap of taps) {
+    if (tap.t >= until) break;
+    if (tap.s === 1 && down === null) down = tap.t;
+    else if (tap.s === 0 && down !== null) { holds.push([down, tap.t]); down = null; }
   }
-  return lane;
-}
+  const open = down !== null;
+  if (down !== null) holds.push([down, until]);
 
-/** Resolves every obstacle that has arrived by time `now`. */
-export function kosAdvance(obstacles: readonly Obstacle[], moves: readonly Move[], run: KosRun, now: number): KosRun {
-  let { passed, hits, next, over } = run;
-  while (!over && next < obstacles.length && obstacles[next]!.t <= now) {
-    const o = obstacles[next]!;
-    if (o.lanes.includes(kosLane(moves, o.t - KOS_SWITCH_MS))) hits++; else passed++;
-    next++;
-    if (hits >= KOS_LIVES || next >= obstacles.length) over = true;
+  let dist = 0, speed = 0, lives = DUR_LIVES, running = false;
+  const caught: number[] = [];
+  for (let n = 0; n < holds.length && lives > 0; n++) {
+    const [a, b] = holds[n]!, last = open && n === holds.length - 1;
+    const p = phases.find((x) => a < x.end);
+    if (!p) break;
+    const stop = Math.min(b, p.red);
+    if (stop > a) dist += durDist(stop - a);
+    const at = Math.max(a, p.red + grace);
+    if (b > at) {             // still running in the red, or set off in it
+      caught.push(at); lives--; dist = Math.max(0, dist - DUR_BACK);
+    } else if (last) {
+      running = true;
+      speed = b < p.red ? Math.min(DUR_VMAX, DUR_V0 + Math.trunc(((DUR_VMAX - DUR_V0) * (b - a)) / DUR_RAMP)) : 0;
+    }
   }
-  return { lane: kosLane(moves, now), passed, hits, next, over };
+  return { dist, speed, lives, caught, running, over: lives <= 0 };
 }
 
-export function kosScore(seed: number, tier: Tier, moves: readonly Move[]): number {
-  const obstacles = kosObstacles(seed, tier);
-  return kosAdvance(obstacles, moves, kosStart(), Number.MAX_SAFE_INTEGER).passed;
-}
-
-// ---------------------------------------------------------------------------
-// Merdiven: climb the stairs for 20 seconds with alternating feet. Every step adds
-// breath load, which comes back down by itself. The same foot twice is a short
-// stumble; a full breath bar stops the player for a while, without recovery.
-// ---------------------------------------------------------------------------
-
-export const MERDIVEN_MS = 20_000;
-export const BREATH_MAX = 1000;
-export const MERDIVEN_SAME_FOOT_MS = 400;
-export const MERDIVEN_OUT_OF_BREATH_MS = 1500;
-const STEP_LOAD = [70, 72, 74] as const;
-
-export interface MerdivenRun {
-  steps: number; breath: number;
-  /** Time breath was last brought up to date. */
-  at: number;
-  /** The last foot, or −1 after a stumble. */
-  foot: -1 | 0 | 1;
-  /** No steps before this time, and no recovery before `pausedUntil`. */
-  stumbleUntil: number; pausedUntil: number;
-}
-export type StepResult = 'step' | 'same_foot' | 'out_of_breath' | 'ignored';
-
-export const merdivenStart = (): MerdivenRun => ({ steps: 0, breath: 0, at: 0, foot: -1, stumbleUntil: 0, pausedUntil: 0 });
-export const stepLoad = (tier: Tier) => STEP_LOAD[tier];
-
-/** Breath at time t (for the bar): it falls by 1 every 5 ms, except while out of breath. */
-export function breathAt(run: MerdivenRun, t: number): number {
-  const from = Math.max(run.at, run.pausedUntil);
-  return t <= from ? run.breath : Math.max(0, run.breath - Math.trunc((t - from) / 5));
-}
-
-export function merdivenStep(run: MerdivenRun, tap: Tap, tier: Tier): { run: MerdivenRun; result: StepResult } {
-  if (tap.t > MERDIVEN_MS) return { run, result: 'ignored' };
-  const breath = breathAt(run, tap.t);
-  const r: MerdivenRun = { ...run, breath, at: Math.max(run.at, tap.t) };
-  if (tap.t < run.stumbleUntil) return { run: r, result: 'ignored' };
-  if (tap.s === run.foot) return { run: { ...r, foot: -1, stumbleUntil: tap.t + MERDIVEN_SAME_FOOT_MS }, result: 'same_foot' };
-  const load = breath + STEP_LOAD[tier];
-  if (load >= BREATH_MAX) {
-    const until = tap.t + MERDIVEN_OUT_OF_BREATH_MS;
-    return { run: { ...r, steps: r.steps + 1, breath: BREATH_MAX, foot: -1, stumbleUntil: until, pausedUntil: until }, result: 'out_of_breath' };
-  }
-  return { run: { ...r, steps: r.steps + 1, breath: load, foot: tap.s }, result: 'step' };
-}
-
-export function merdivenScore(_seed: number, tier: Tier, taps: readonly Tap[]): number {
-  let run = merdivenStart();
-  for (const tap of taps) run = merdivenStep(run, tap, tier).run;
-  return run.steps;
+export function durScore(seed: number, tier: Tier, taps: readonly DurTap[]): number {
+  return Math.trunc(durAt(durPhases(seed, tier), tier, taps, DUR_MS).dist / 1000);
 }
 
 // ---------------------------------------------------------------------------
@@ -346,10 +449,10 @@ export function omuzScore(seed: number, tier: Tier, slides: readonly OmuzSlide[]
 /** Omuz oku trains no stat, so it gets harder with the level instead. */
 export const defenseTier = (level: number): Tier => (level >= 20 ? 2 : level >= 10 ? 1 : 0);
 
-export type DrillInputs = HedefShot[] | Tap[] | Move[] | OmuzSlide[];
+export type DrillInputs = HedefShot[] | Tap[] | IsikTap[] | OmuzSlide[];
 
-const MAX_INPUTS: Record<DrillName, number> = { shooting: HEDEF_BALLS, passing: PAS_BEATS + 8, pace: 200, stamina: 400, defense: OMUZ_REPS };
-const LAST_T: Record<DrillName, number> = { shooting: 180_000, passing: 40_000, pace: 30_000, stamina: MERDIVEN_MS + 2000, defense: 120_000 };
+const MAX_INPUTS: Record<DrillName, number> = { shooting: HEDEF_BALLS, passing: PAS_BEATS + 8, pace: 300, stamina: 200, defense: OMUZ_REPS };
+const LAST_T: Record<DrillName, number> = { shooting: 180_000, passing: 40_000, pace: ISIK_MS, stamina: DUR_MS, defense: 120_000 };
 
 const int = (v: unknown, lo: number, hi: number): v is number => Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi;
 
@@ -360,15 +463,15 @@ const int = (v: unknown, lo: number, hi: number): v is number => Number.isIntege
 export function parseDrillInputs(stat: DrillName, raw: unknown): DrillInputs | null {
   if (!Array.isArray(raw) || raw.length > MAX_INPUTS[stat]) return null;
   let last = -1;
-  const out: (HedefShot | Tap | Move | OmuzSlide)[] = [];
+  const out: (HedefShot | Tap | IsikTap | OmuzSlide)[] = [];
   for (const v of raw as Record<string, unknown>[]) {
     if (typeof v !== 'object' || v === null || !int(v.t, 0, LAST_T[stat]) || (v.t as number) < last) return null;
     if (stat === 'shooting') {
       if ((v.t as number) === last || !int(v.x, -1000, 1000) || !int(v.y, 0, 1000) || !int(v.p, 0, 1000)) return null;
       out.push({ x: v.x, y: v.y, p: v.p, t: v.t as number });
     } else if (stat === 'pace') {
-      if (v.d !== -1 && v.d !== 1) return null;
-      out.push({ t: v.t as number, d: v.d });
+      if (!int(v.i, 0, ISIK_PODS - 1)) return null;
+      out.push({ t: v.t as number, i: v.i });
     } else if (stat === 'defense') {
       if ((v.s !== 0 && v.s !== 1) || !int(v.q, 0, 1000)) return null;
       out.push({ t: v.t as number, s: v.s, q: v.q });
@@ -388,8 +491,8 @@ export function drillScore(stat: DrillName, seed: number, tier: Tier, inputs: Dr
   switch (stat) {
     case 'shooting': return hedefScore(seed, tier, inputs as HedefShot[]);
     case 'passing': return pasScore(seed, tier, inputs as Tap[]);
-    case 'pace': return kosScore(seed, tier, inputs as Move[]);
-    case 'stamina': return merdivenScore(seed, tier, inputs as Tap[]);
+    case 'pace': return isikScore(seed, tier, inputs as IsikTap[]);
+    case 'stamina': return durScore(seed, tier, inputs as DurTap[]);
     case 'defense': return omuzScore(seed, tier, inputs as OmuzSlide[]);
   }
 }
@@ -399,9 +502,14 @@ export function drillTier(statValue: number, cfg: TrainingConfig): Tier {
   return statValue >= cfg.drillTierFrom[1] ? 2 : statValue >= cfg.drillTierFrom[0] ? 1 : 0;
 }
 
-/** The scores for 1, 2 and 3 stars. Hedef şut has its own key, so a live override written for teneke cannot apply to it. */
-export const starScores = (stat: DrillName, cfg: TrainingConfig): [number, number, number] => (stat === 'shooting' ? cfg.hedefStars : cfg.drillStars[stat]);
-const badgeScores = (stat: DrillName, cfg: TrainingConfig): [number, number, number] => (stat === 'shooting' ? cfg.hedefBadges : cfg.drillBadges[stat]);
+/**
+ * The scores for 1, 2 and 3 stars. Hedef şut, ışık avı and dur kalk have their own keys, so a
+ * live override written for the game each one replaced cannot apply to it.
+ */
+export const starScores = (stat: DrillName, cfg: TrainingConfig): [number, number, number] =>
+  stat === 'shooting' ? cfg.hedefStars : stat === 'pace' ? cfg.isikStars : stat === 'stamina' ? cfg.durStars : cfg.drillStars[stat];
+const badgeScores = (stat: DrillName, cfg: TrainingConfig): [number, number, number] =>
+  stat === 'shooting' ? cfg.hedefBadges : stat === 'pace' ? cfg.isikBadges : stat === 'stamina' ? cfg.durBadges : cfg.drillBadges[stat];
 
 export function drillStars(stat: DrillName, score: number, cfg: TrainingConfig): 0 | 1 | 2 | 3 {
   const [one, two, three] = starScores(stat, cfg);

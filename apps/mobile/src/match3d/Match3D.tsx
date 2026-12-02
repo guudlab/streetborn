@@ -429,6 +429,7 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
   // The stroke the scene read: a drawn shot, or a side for the pass or the slide.
   handlers.current.onSwipe = (s) => {
     if (s.kind === 'shot') shoot(s.power / 1000, s);
+    else if (s.kind !== 'side') return;
     else if (kindRef.current === 'defense') slide(s.side, s.timing);
     else if (kindRef.current === 'pass') pass(s.side, s.timing);
   };
