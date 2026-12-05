@@ -5,7 +5,8 @@ import { TextInput, View } from 'react-native';
 
 import { useGame } from '../game/store.ts';
 import { t, type Key } from '../i18n/index.ts';
-import { ApiError, loadYerSayim, setMahalleGizli, setMahalleYer } from '../net/api.ts';
+import { ApiError, clearMahalleKonum, loadYerSayim, setMahalleGizli, setMahalleYer } from '../net/api.ts';
+import { konumAl } from '../net/konum.ts';
 import { colors, MAX_FONT_SCALE, radius } from '../theme.ts';
 import { Icon } from '../ui/Icon.tsx';
 import { buzz, Caps, Cta, T } from '../ui/kit.tsx';
@@ -15,8 +16,10 @@ import { toast } from '../ui/overlay.tsx';
 import { Bubble } from '../ui/sade.tsx';
 import { EmptyState } from '../ui/states.tsx';
 
-// The captain places the mahalle on the map: a province, then one of its districts, from
-// a list. Nothing is read from the device: no location permission, no coordinates.
+// The captain places the mahalle on the map. With the device's location (asked here, once,
+// and kept as a cell of about a kilometre) the map also shows the mahalleler nearby; the
+// province and district are filled in from it when the device can name them. Without the
+// permission the captain picks a province and one of its districts from the list, as before.
 
 const fold = (s: string) => s.toLocaleLowerCase('tr');
 
@@ -30,6 +33,9 @@ export default function MahalleYer() {
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [saving, setSaving] = useState(false);
   const [hidden, setHidden] = useState(!!mahalle?.haritaGizli);
+  // A location read in this visit, not saved yet.
+  const [konum, setKonum] = useState<{ lat: number; lng: number } | null>(null);
+  const [locating, setLocating] = useState(false);
 
   useEffect(() => {
     setCounts({});
@@ -49,20 +55,46 @@ export default function MahalleYer() {
   const placed = mahalle.il !== null && mahalle.il !== undefined;
   const province = il !== null && il !== IL_DISI ? ILLER[il - 1] ?? null : null;
   const ready = il === IL_DISI || (province !== null && ilce !== null && province.ilceler.includes(ilce));
-  const changed = ready && (il !== mahalle.il || (il === IL_DISI ? '' : ilce) !== mahalle.ilce);
+  const changed = ready && (konum !== null || il !== mahalle.il || (il === IL_DISI ? '' : ilce) !== mahalle.ilce);
+  const hasKonum = konum !== null || !!mahalle.konum;
+
+  async function locate() {
+    if (locating) return;
+    setLocating(true);
+    const r = await konumAl();
+    setLocating(false);
+    if (!r.ok) {
+      toast(t(`yer.konum.${r.reason}` as Key), 'error');
+      return;
+    }
+    buzz('success');
+    setKonum({ lat: r.konum.lat, lng: r.konum.lng });
+    if (r.konum.il !== null) { setIl(r.konum.il); setIlce(r.konum.ilce); setQ(''); }
+  }
+
+  async function removeKonum() {
+    if (konum !== null) { setKonum(null); return; }
+    try {
+      await clearMahalleKonum();
+      await refresh();
+      toast(t('yer.konum.removed'), 'success');
+    } catch {
+      toast(t('mahalle.err.generic'), 'error');
+    }
+  }
 
   async function save() {
     if (!ready || il === null || saving) return;
     setSaving(true);
     try {
-      await setMahalleYer(il, il === IL_DISI ? '' : ilce!);
+      await setMahalleYer(il, il === IL_DISI ? '' : ilce!, konum ?? undefined);
       await refresh();
       buzz('success');
       toast(t('yer.saved'), 'success');
       if (router.canGoBack()) router.back(); else router.replace('/cevre');
     } catch (e) {
       const code = e instanceof ApiError ? e.code : '';
-      toast(t((code === 'too_soon' ? 'yer.err.too_soon' : code === 'not_captain' ? 'yer.err.not_captain' : 'mahalle.err.generic') as Key), 'error');
+      toast(t((code === 'too_soon' ? 'yer.err.too_soon' : code === 'not_captain' ? 'yer.err.not_captain' : code === 'bad_location' ? 'yer.err.bad_location' : 'mahalle.err.generic') as Key), 'error');
     } finally {
       setSaving(false);
     }
@@ -90,6 +122,23 @@ export default function MahalleYer() {
       footer={<Cta onPress={() => void save()} busy={saving} off={!changed} disabled={!changed}>{t('yer.cta')}</Cta>}
     >
       <Bubble text={t('yer.line')} />
+
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 64, paddingLeft: 16, paddingRight: 8, paddingVertical: 12, borderRadius: radius.card, backgroundColor: colors.s1, borderWidth: 1, borderColor: hasKonum ? colors.l600 : colors.line }}>
+        <Icon name="pin" size={22} color={hasKonum ? colors.l600 : colors.g200} />
+        <View style={{ flex: 1, gap: 2 }}>
+          <T w={600} size={15}>{t(hasKonum ? 'yer.konum.on' : 'yer.konum.title')}</T>
+          <T w={500} size={13} color={colors.g300} style={{ lineHeight: 18 }}>
+            {t(konum !== null ? (ready ? 'yer.konum.pending' : 'yer.konum.pick') : hasKonum ? 'yer.konum.onNote' : 'yer.konum.note')}
+          </T>
+        </View>
+        <PressableScale
+          accessibilityRole="button" accessibilityState={{ busy: locating }} disabled={locating} hitSlop={6}
+          onPress={() => { buzz('select'); void (hasKonum ? removeKonum() : locate()); }}
+          style={{ minHeight: 44, minWidth: 64, paddingHorizontal: 14, borderRadius: 22, alignItems: 'center', justifyContent: 'center', backgroundColor: hasKonum ? 'transparent' : colors.s3, opacity: locating ? 0.5 : 1 }}
+        >
+          <T w={600} size={14} color={hasKonum ? colors.g200 : colors.g100}>{t(locating ? 'yer.konum.busy' : hasKonum ? 'yer.konum.remove' : 'yer.konum.use')}</T>
+        </PressableScale>
+      </View>
 
       {province === null && il !== IL_DISI ? (
         <View style={{ gap: 12 }}>

@@ -3,10 +3,16 @@
 import {
   checkName,
   HARITA_MAX_PINS,
+  HARITA_SCOPES,
   haritaAlan,
   haritaBot,
   haritaBots,
+  haritaBotYer,
   haritaScopes,
+  konumGecerli,
+  konumHucre,
+  konumKaydir,
+  kutuGecerli,
   levelForXp,
   yerGecerli,
   type HaritaScope,
@@ -28,7 +34,7 @@ const SQL_ERRORS: Record<string, number> = {
 };
 
 interface HaritaRead {
-  mahalle: { id: string; il: number | null; ilce: string | null; gizli: boolean; captain: boolean; yerAt: string | null; level: number };
+  mahalle: { id: string; il: number | null; ilce: string | null; gizli: boolean; captain: boolean; yerAt: string | null; level: number; konum: boolean; lat: number | null; lng: number | null };
   list: { id: string; name: string }[];
   botRecords: Record<string, [number, number, number]>;
   botRecent: string[];
@@ -44,6 +50,14 @@ async function meydanDurum(playerId: string, config: Awaited<ReturnType<typeof l
   const { data, error } = await admin.rpc('meydan_durum', { p_player: playerId });
   if (error) throw error;
   return data;
+}
+
+// The most pins one view of the real map carries.
+const HARITA_ALAN_LIMIT = 40;
+
+function botYer(selfId: string, key: string, lat: number, lng: number) {
+  const { dx, dy } = haritaBotYer(selfId, key);
+  return { dx, dy, ...konumKaydir(lat, lng, dx, dy) };
 }
 
 function fail(error: { message: string } | null) {
@@ -120,12 +134,26 @@ Deno.serve(handle(async (req) => {
       return json({ ok: true });
     }
     case 'yer': {
-      // The captain places the mahalle: a province and one of its districts from the list, never a device location.
+      // The captain places the mahalle: a province and one of its districts from the list, and
+      // optionally the device's location. Only its cell of about a kilometre goes any further.
       const il = body.il;
       const ilce = typeof body.ilce === 'string' ? body.ilce : '';
       if (typeof il !== 'number' || !yerGecerli(il, ilce)) throw new HttpError(400, 'bad_place');
+      let cell: { lat: number; lng: number } | null = null;
+      if (body.lat !== undefined || body.lng !== undefined) {
+        if (typeof body.lat !== 'number' || typeof body.lng !== 'number' || !konumGecerli(il, body.lat, body.lng)) throw new HttpError(400, 'bad_location');
+        cell = konumHucre(body.lat, body.lng);
+      }
       const config = await loadEconomyConfig();
-      fail((await admin.rpc('mahalle_yer', { p_player: playerId, p_il: il, p_ilce: ilce, p_cooldown_days: config.mahalle.yerChangeDays })).error);
+      fail((await admin.rpc('mahalle_yer', {
+        p_player: playerId, p_il: il, p_ilce: ilce, p_cooldown_days: config.mahalle.yerChangeDays,
+        p_lat: cell?.lat ?? null, p_lng: cell?.lng ?? null,
+      })).error);
+      return json({ ok: true });
+    }
+    case 'konum-sil': {
+      // The captain takes the location back; the district stays.
+      fail((await admin.rpc('mahalle_konum_sil', { p_player: playerId })).error);
       return json({ ok: true });
     }
     case 'gizle': {
@@ -139,24 +167,41 @@ Deno.serve(handle(async (req) => {
       const read = async (sc: HaritaScope) => {
         const { data, error } = await admin.rpc('harita_oku', {
           p_player: playerId, p_scope: sc, p_limit: HARITA_MAX_PINS, p_rematch_days: config.mahalle.meydanRematchDays,
+          p_radius_km: config.mahalle.haritaYakinKm,
         });
         if (error) throw error;
         return data as HaritaRead;
       };
-      let data = await read(['ilce', 'il', 'tum'].includes(scope) ? scope : 'ilce');
+      const asked = HARITA_SCOPES.includes(scope);
+      let data = await read(asked ? scope : 'yakin');
       const me = data.mahalle;
       if (me.il === null || me.ilce === null) return json({ mahalle: me, scope: null, scopes: [], list: [], meydan });
-      const scopes = haritaScopes(me.il);
-      const used = scopes.includes(scope) ? scope : scopes[0]!;
-      if (used !== scope && used !== 'ilce') data = await read(used);
+      // With no scope asked the map opens on the first one: near, when the mahalle has a location.
+      const scopes = haritaScopes(me.il, me.konum);
+      const used = asked && scopes.includes(scope) ? scope : scopes[0]!;
+      if (used !== (asked ? scope : 'yakin')) data = await read(used);
       // Bot mahalleler keep the map alive while an area has few real ones.
       const need = Math.max(0, Math.min(config.mahalle.haritaMinPins, HARITA_MAX_PINS) - data.list.length);
       const bots = haritaBots(haritaAlan(used, me.il, me.ilce), need, me.level, data.list.map((m) => m.name)).map((b) => ({
-        id: b.key, name: b.name, emblem: b.emblem, color: b.color, il: me.il, ilce: used === 'ilce' ? me.ilce : null,
+        id: b.key, name: b.name, emblem: b.emblem, color: b.color, il: me.il, ilce: used === 'ilce' || used === 'yakin' ? me.ilce : null,
         level: b.level, members: null, bot: true, busy: false,
         recent: data.botRecent.includes(b.key), record: data.botRecords[b.key] ?? [0, 0, 0],
+        // Near, a bot has a place of its own around us, so it can stand on the real map too.
+        ...(used === 'yakin' && me.lat !== null && me.lng !== null ? botYer(me.id, b.key, me.lat, me.lng) : {}),
       }));
       return json({ mahalle: me, scope: used, scopes, list: [...data.list, ...bots], meydan });
+    }
+    case 'harita-alan': {
+      // The real map, panned or zoomed: the mahalleler with a location inside the visible box.
+      const box = [body.south, body.west, body.north, body.east];
+      if (!box.every((n) => typeof n === 'number') || !kutuGecerli(...(box as [number, number, number, number]))) throw new HttpError(400, 'bad_box');
+      const config = await loadEconomyConfig();
+      const { data, error } = await admin.rpc('harita_alan', {
+        p_player: playerId, p_south: box[0], p_west: box[1], p_north: box[2], p_east: box[3],
+        p_limit: HARITA_ALAN_LIMIT, p_rematch_days: config.mahalle.meydanRematchDays,
+      });
+      if (error) throw error;
+      return json({ list: data ?? [] });
     }
     case 'kadro': {
       const id = typeof body.id === 'string' ? body.id : '';

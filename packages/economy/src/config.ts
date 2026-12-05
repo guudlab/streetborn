@@ -40,7 +40,9 @@ export interface MahalleConfig {
   ligActiveDays: number;
   /** Map: bot mahalleler fill an area up to this many pins. */
   haritaMinPins: number;
-  /** Days a captain waits before moving the mahalle to another district. */
+  /** Map: mahalleler within this many kilometres are "near". */
+  haritaYakinKm: number;
+  /** Days a captain waits before moving the mahalle to another district, or changing its location. */
   yerChangeDays: number;
   /** Challenge from the map: hours both sides have to play their matches. */
   meydanHours: number;
@@ -346,6 +348,7 @@ export const DEFAULT_CONFIG: EconomyConfig = {
     ligMinRealMembers: 2,
     ligActiveDays: 7,
     haritaMinPins: 6,
+    haritaYakinKm: 15,
     yerChangeDays: 30,
     meydanHours: 24,
     meydanRematchDays: 7,

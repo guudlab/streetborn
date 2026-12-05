@@ -7,7 +7,7 @@ import { colors } from '../theme.ts';
 export type IconName =
   | 'home' | 'train' | 'bag' | 'mail' | 'bolt' | 'coin' | 'gem' | 'pause' | 'clock' | 'lock'
   | 'info' | 'check' | 'x' | 'chev' | 'back' | 'play' | 'trophy' | 'ad' | 'whistle' | 'ball' | 'star'
-  | 'sound' | 'mute' | 'music' | 'city' | 'share' | 'plus' | 'trash' | 'shield' | 'phone' | 'smile' | 'gear';
+  | 'sound' | 'mute' | 'music' | 'city' | 'share' | 'plus' | 'trash' | 'shield' | 'phone' | 'smile' | 'gear' | 'pin';
 
 const SHADE = 'rgba(0,0,0,.45)';
 
@@ -44,6 +44,7 @@ function paths(name: IconName, c: string) {
     case 'phone': return <><Path d="M8 2.5h8a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2z" /><Path d="M11 18h2" /></>;
     case 'shield': return <><Path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z" /><Path d="M8.5 12l2.5 2.5 4.5-5" /></>;
     case 'smile': return <><Circle cx={12} cy={12} r={9} /><Path d="M8.5 14.5a4 4 0 0 0 7 0M9 9.5v.5M15 9.5v.5" /></>;
+    case 'pin': return <><Path d="M12 21s-6.5-5.6-6.5-10.5a6.5 6.5 0 0 1 13 0C18.5 15.4 12 21 12 21z" /><Circle cx={12} cy={10.5} r={2.3} /></>;
     case 'star': return <Path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z" />;
   }
 }

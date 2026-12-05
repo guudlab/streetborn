@@ -15,6 +15,10 @@ module.exports = ({ config }) => ({
     // Kaan, 2026-10-31. The Play Store never lets an app change it after the first upload.
     package: 'com.guudlab.streetborn',
   },
+  // The real map: Apple Maps on iOS needs no key. Google Maps on Android needs one (Maps SDK
+  // for Android, restricted to the package); without it the app keeps the drawn map there.
+  plugins: [...(config.plugins ?? []), ['react-native-maps', { androidGoogleMapsApiKey: process.env.GOOGLE_MAPS_ANDROID_KEY }]],
+  extra: { ...config.extra, androidMaps: !!process.env.GOOGLE_MAPS_ANDROID_KEY },
   experiments: {
     ...config.experiments,
     baseUrl:

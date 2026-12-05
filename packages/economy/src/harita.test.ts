@@ -9,8 +9,14 @@ import {
   haritaAlan,
   haritaBot,
   haritaBots,
+  haritaBotYer,
+  haritaKm,
   haritaLayout,
   haritaScopes,
+  konumGecerli,
+  konumHucre,
+  konumKaydir,
+  kutuGecerli,
   ilAdi,
   settleMeydan,
   yerGecerli,
@@ -48,6 +54,11 @@ describe('map', () => {
   it('gives a mahalle abroad no district scope', () => {
     expect(haritaScopes(34)).toEqual(['ilce', 'il', 'tum']);
     expect(haritaScopes(IL_DISI)).toEqual(['il', 'tum']);
+    expect(haritaScopes(34, true)).toEqual(['yakin', 'ilce', 'il', 'tum']);
+    expect(haritaScopes(IL_DISI, true)).toEqual(['yakin', 'il', 'tum']);
+    // "Near" borrows the district's bots, so a bot keeps its key and its record in both.
+    expect(haritaAlan('yakin', 34, 'Kadıköy')).toBe(haritaAlan('ilce', 34, 'Kadıköy'));
+    expect(haritaAlan('yakin', IL_DISI, '')).toBe(haritaAlan('il', IL_DISI, ''));
   });
 
   it('keeps an area\'s bots the same for every viewer, only their level follows the viewer', () => {
@@ -148,5 +159,64 @@ describe('challenge settlement', () => {
     expect(s.detail.home).toEqual([7, 0]);
     expect(s.result).toBe('W');
     expect(s.respect).toHaveLength(8);
+  });
+});
+
+describe('location', () => {
+  it('keeps a cell of about a kilometre, never the point', () => {
+    expect(konumHucre(40.98765, 29.03456)).toEqual({ lat: 40.99, lng: 29.03 });
+    expect(konumHucre(91, 0)).toBeNull();
+    expect(konumHucre(Number.NaN, 0)).toBeNull();
+  });
+
+  it('wants a location inside Türkiye for a province, anywhere for abroad', () => {
+    expect(konumGecerli(34, 40.99, 29.03)).toBe(true);
+    expect(konumGecerli(34, 52.52, 13.4)).toBe(false);
+    expect(konumGecerli(IL_DISI, 52.52, 13.4)).toBe(true);
+    expect(konumGecerli(IL_DISI, 200, 13.4)).toBe(false);
+  });
+
+  it('puts near mahalleler on their side of the map, nearer ones nearer', () => {
+    const pins = haritaLayout('self', [
+      { id: 'north', dx: 0, dy: 6 }, { id: 'east', dx: 5, dy: 0 }, { id: 'southwest', dx: -6, dy: -6 }, { id: 'close-north', dx: 0, dy: 1 },
+      { id: 'bot-1' }, 'bot-2',
+    ]);
+    const at = (id: string) => pins.find((p) => p.id === id)!;
+    expect(pins.map((p) => p.id)).toEqual(['north', 'east', 'southwest', 'close-north', 'bot-1', 'bot-2']);
+    expect(at('north').y).toBeLessThan(HARITA_CENTER.y - 200);
+    expect(at('east').x).toBeGreaterThan(HARITA_CENTER.x + 200);
+    expect(at('southwest').x).toBeLessThan(HARITA_CENTER.x - 200);
+    expect(at('southwest').y).toBeGreaterThan(HARITA_CENTER.y + 200);
+    expect(at('close-north').y).toBeLessThan(HARITA_CENTER.y);
+    expect(at('close-north').y).toBeGreaterThan(at('north').y);
+    // Every pin has its own place.
+    expect(new Set(pins.map((p) => `${Math.round(p.x / 100)}:${Math.round(p.y / 100)}`)).size).toBe(pins.length);
+    expect(pins).toEqual(haritaLayout('self', [
+      { id: 'north', dx: 0, dy: 6 }, { id: 'east', dx: 5, dy: 0 }, { id: 'southwest', dx: -6, dy: -6 }, { id: 'close-north', dx: 0, dy: 1 },
+      { id: 'bot-1' }, 'bot-2',
+    ]));
+  });
+
+  it('shows whole kilometres, at least one', () => {
+    expect(haritaKm(0, 0)).toBe(1);
+    expect(haritaKm(3, 4)).toBe(5);
+  });
+
+  it('gives a near bot a steady place 2 to 6 km away', () => {
+    const at = haritaBotYer('self', 'ilce:34:Kadıköy#0');
+    expect(at).toEqual(haritaBotYer('self', 'ilce:34:Kadıköy#0'));
+    const km = Math.sqrt(at.dx ** 2 + at.dy ** 2);
+    expect(km).toBeGreaterThanOrEqual(1);
+    expect(km).toBeLessThanOrEqual(7);
+    const cell = konumKaydir(40.99, 29.03, 0, 11);
+    expect(cell).toEqual({ lat: 41.09, lng: 29.03 });
+    expect(konumKaydir(40.99, 29.03, 8, 0).lng).toBeCloseTo(29.13, 1);
+  });
+
+  it('accepts only a sane map box', () => {
+    expect(kutuGecerli(40.9, 28.9, 41.1, 29.1)).toBe(true);
+    expect(kutuGecerli(41.1, 28.9, 40.9, 29.1)).toBe(false);
+    expect(kutuGecerli(40.9, 28.9, 91, 29.1)).toBe(false);
+    expect(kutuGecerli(Number.NaN, 28.9, 41.1, 29.1)).toBe(false);
   });
 });

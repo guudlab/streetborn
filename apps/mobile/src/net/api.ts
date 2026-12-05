@@ -134,6 +134,8 @@ export interface MahalleInfo {
   captainId: string | null; members: MahalleMember[];
   /** The mahalle's place on the map (plate number, 0 outside Türkiye; district), null until the captain picks. */
   il?: number | null; ilce?: string | null; haritaGizli?: boolean;
+  /** The mahalle was placed with a location; where is never sent to the app. */
+  konum?: boolean;
 }
 export interface MahallePreview {
   id: string; name: string; emblem: MahalleEmblem; color: MahalleColor; memberCount: number; captainNick: string | null;
@@ -245,9 +247,11 @@ export interface HaritaMahalle {
   recent: boolean;
   /** Our [won, drawn, lost] against it. */
   record: [number, number, number];
+  /** In the "near" scope: whole kilometres east and north of our mahalle, and its cell of about a kilometre. */
+  dx?: number; dy?: number; lat?: number; lng?: number;
 }
 export interface Harita {
-  mahalle: { id: string; il: number | null; ilce: string | null; gizli: boolean; captain: boolean; yerAt: string | null; level: number };
+  mahalle: { id: string; il: number | null; ilce: string | null; gizli: boolean; captain: boolean; yerAt: string | null; level: number; konum: boolean; lat: number | null; lng: number | null };
   scope: HaritaScope | null; scopes: HaritaScope[];
   list: HaritaMahalle[];
   meydan: Meydanlar;
@@ -255,10 +259,16 @@ export interface Harita {
 export interface HaritaKadro { id: string; name: string; members: { playerId: string; nick: string | null; level: number; captain: boolean }[]; hidden: number }
 
 export const loadHarita = (scope?: HaritaScope) => call<Harita>('mahalle', { action: 'harita', scope });
+/** The mahalleler with a location inside a box of the real map. */
+export const loadHaritaAlan = (box: { south: number; west: number; north: number; east: number }) =>
+  call<{ list: HaritaMahalle[] }>('mahalle', { action: 'harita-alan', ...box });
 export const loadKadro = (id: string) => call<HaritaKadro>('mahalle', { action: 'kadro', id });
 export const loadMeydanlar = () => call<Meydanlar>('mahalle', { action: 'meydanlar' });
 export const openMeydan = (target: { id: string } | { bot: string }) => call<{ ok: true; id: string }>('mahalle', { action: 'meydan', ...target });
-export const setMahalleYer = (il: number, ilce: string) => call<{ ok: true }>('mahalle', { action: 'yer', il, ilce });
+/** Places the mahalle; `konum` (already rounded to its cell) adds the "near" scope. */
+export const setMahalleYer = (il: number, ilce: string, konum?: { lat: number; lng: number }) =>
+  call<{ ok: true }>('mahalle', { action: 'yer', il, ilce, ...(konum ? { lat: konum.lat, lng: konum.lng } : {}) });
+export const clearMahalleKonum = () => call<{ ok: true }>('mahalle', { action: 'konum-sil' });
 export const setMahalleGizli = (gizli: boolean) => call<{ ok: true }>('mahalle', { action: 'gizle', gizli });
 /** Visible mahalleler per district of a province, or per province without one. Counts only. */
 export async function loadYerSayim(il?: number): Promise<Record<string, number>> {
