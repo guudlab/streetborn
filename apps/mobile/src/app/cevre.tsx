@@ -1,4 +1,4 @@
-import type { HaritaScope } from '@streetborn/economy';
+import { haritaKm, type HaritaScope } from '@streetborn/economy';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
@@ -18,7 +18,8 @@ import { closeSheet, openSheet, toast, useOverlay } from '../ui/overlay.tsx';
 import { EmptyState, ErrorState } from '../ui/states.tsx';
 
 // "Çevre": the mahalleler around ours. One job: pick a mahalle and challenge it. The map
-// shows the district the captain chose, then the province, then everyone.
+// shows the ones nearby when the captain placed the mahalle with a location, then the
+// district the captain chose, then the province, then everyone.
 
 const ERRORS = ['too_many', 'busy', 'recent', 'not_found', 'no_place'];
 
@@ -30,6 +31,7 @@ export default function Cevre() {
   const [scope, setScope] = useState<HaritaScope | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const seq = useRef(0);
+  const hadKonum = useRef<boolean | null>(null);
   // The chosen pin stays marked only while its sheet is open (also when it is swiped away).
   const sheetOpen = useOverlay(s => s.sheet !== null);
   useEffect(() => { if (!sheetOpen) setSelected(null); }, [sheetOpen]);
@@ -39,6 +41,10 @@ export default function Cevre() {
     try {
       const r = await loadHarita(next);
       if (mine !== seq.current) return;
+      // The captain just placed the mahalle with a location: come back to the near map.
+      const gained = hadKonum.current === false && r.mahalle.konum && r.scope !== 'yakin';
+      hadKonum.current = r.mahalle.konum;
+      if (gained) { void load('yakin'); return; }
       setData(r); setScope(r.scope); setFailed(false);
       useGame.setState({ meydanlar: r.meydan });
     } catch (e) {
@@ -91,6 +97,19 @@ export default function Cevre() {
               />
             )}
             <MapCanvas self={mahalle} list={data.list} selected={selected} onPick={pick} />
+            {!me.konum && me.captain && (
+              <PressableScale
+                to={0.99} accessibilityRole="button" accessibilityLabel={t('cevre.konum.cta')} onPress={() => { buzz(); router.push('/mahalle-yer'); }}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 64, paddingHorizontal: 16, paddingVertical: 12, borderRadius: radius.card, backgroundColor: colors.s1, borderWidth: 1, borderColor: colors.line }}
+              >
+                <Icon name="pin" size={22} color={colors.l600} />
+                <View style={{ flex: 1, gap: 2 }}>
+                  <T w={600} size={15}>{t('cevre.konum.cta')}</T>
+                  <T w={500} size={13} color={colors.g300} style={{ lineHeight: 18 }}>{t('cevre.konum.note')}</T>
+                </View>
+                <Icon name="chev" size={18} color={colors.g300} />
+              </PressableScale>
+            )}
             {me.gizli && (
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <Icon name="lock" size={16} color={colors.g300} />
@@ -119,7 +138,8 @@ function MahalleSheet({ m, ownBlock, blocked, onDone }: { m: HaritaMahalle; ownB
   const [kadro, setKadro] = useState<HaritaKadro | 'loading' | 'failed' | null>(null);
   const off: Key | null = ownBlock ?? (m.busy ? 'cevre.off.busy' : m.recent ? 'cevre.off.recent' : null);
   const [w, d, l] = m.record;
-  const place = m.bot ? '' : yerText(m.il, m.ilce);
+  const km = m.dx !== undefined && m.dy !== undefined ? t('cevre.km', { n: haritaKm(m.dx, m.dy) }) : '';
+  const place = m.bot ? '' : [yerText(m.il, m.ilce), km].filter(Boolean).join(' · ');
 
   async function challenge() {
     if (busy) return;

@@ -66,7 +66,7 @@ export function MapCanvas({ self, list, selected, onPick, compact }: {
 }) {
   const [w, setW] = useState(0);
   const h = compact ? 132 : Math.round(w * MAP_RATIO);
-  const pins = useMemo(() => haritaLayout(self.id, list.map(m => m.id)), [self.id, list]);
+  const pins = useMemo(() => haritaLayout(self.id, list.map(m => ({ id: m.id, dx: m.dx, dy: m.dy }))), [self.id, list]);
   const onLayout = (e: LayoutChangeEvent) => setW(Math.round(e.nativeEvent.layout.width));
   // The compact strip shows the middle band of the map: the own mahalle and whoever is level with it.
   const top = (y: number) => compact ? h / 2 + ((y - HARITA_CENTER.y) / 1000) * w * MAP_RATIO * 0.55 : (y / 1000) * h;
@@ -151,6 +151,7 @@ function SelfPin({ x, y, self, small }: { x: number; y: number; self: MapSelf; s
 
 /** Name of a scope's area: the district, the province, or everyone. */
 export function scopeLabel(scope: HaritaScope, il: number, ilce: string): string {
+  if (scope === 'yakin') return t('cevre.scope.yakin');
   if (scope === 'tum') return t('cevre.scope.tum');
   if (scope === 'il') return il === IL_DISI ? t('yer.abroad') : ilAdi(il) ?? '';
   return ilce;

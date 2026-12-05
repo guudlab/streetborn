@@ -1034,6 +1034,35 @@ begin
   delete from blocks where blocker_id = b1;
   raise notice 'mahalle map: ok';
 
+  -- Location: stored as a cell of about a kilometre; the first one is free, the next waits.
+  if (harita_oku(a1, 'ilce', 12, 7)->'mahalle'->>'konum')::boolean or jsonb_array_length(harita_oku(a1, 'yakin', 12, 7)->'list') <> 0 then
+    raise exception 'near scope without a location';
+  end if;
+  begin perform mahalle_yer(a2, 34::smallint, 'Kadıköy', 30, 40.98765, 29.03456); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_captain' then raise; end if; end;
+  perform mahalle_yer(a1, 34::smallint, 'Kadıköy', 30, 40.98765, 29.03456);
+  if (select lat from mahalle where id = ma) <> 40.99 or (select lng from mahalle where id = ma) <> 29.03 then raise exception 'location not rounded to its cell'; end if;
+  perform mahalle_yer(a1, 34::smallint, 'Kadıköy', 30, 40.9912, 29.0311);
+  begin perform mahalle_yer(a1, 34::smallint, 'Kadıköy', 30, 41.2, 29.3); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'too_soon' then raise; end if; end;
+  perform mahalle_konum_sil(a1);
+  begin perform mahalle_yer(a1, 34::smallint, 'Kadıköy', 30, 41.2, 29.3); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'too_soon' then raise; end if; end;
+  update mahalle set konum_at = now() - interval '31 days' where id = ma;
+  perform mahalle_yer(a1, 34::smallint, 'Kadıköy', 30, 40.99, 29.03);
+  perform mahalle_yer(b1, 34::smallint, 'Kadıköy', 30, 41.00, 29.05);
+  perform mahalle_yer(c1, 34::smallint, 'Üsküdar', 30, 41.03, 29.02);
+  r := harita_oku(a1, 'yakin', 12, 7);
+  if jsonb_array_length(r->'list') <> 2 or (r->'list'->0->>'id')::uuid <> mb or (r->'list'->1->>'id')::uuid <> mc then raise exception 'near scope wrong: %', r->'list'; end if;
+  if (r->'list'->0->>'dx')::int <> 2 or (r->'list'->0->>'dy')::int <> 1 or (r->'list'->1->>'dy')::int <> 4 then raise exception 'offsets wrong: %', r->'list'; end if;
+  if r::text like '%40.99%' or r::text like '%41.03%' then raise exception 'coordinates leave the database'; end if;
+  if jsonb_array_length(harita_oku(a1, 'yakin', 12, 7, 3)->'list') <> 1 then raise exception 'radius ignored'; end if;
+  if harita_oku(a1, 'ilce', 12, 7)->'list'->0 ? 'dx' then raise exception 'offsets outside the near scope'; end if;
+  perform mahalle_gizle(c1, true);
+  if jsonb_array_length(harita_oku(a1, 'yakin', 12, 7)->'list') <> 1 then raise exception 'hidden mahalle near'; end if;
+  perform mahalle_gizle(c1, false);
+  raise notice 'mahalle location: ok';
+
   mt := meydan_ac(a2, mb, null, 24, 7);
   begin perform meydan_ac(a1, mc, null, 24, 7); raise exception 'should have failed';
   exception when raise_exception then if sqlerrm <> 'too_many' then raise; end if; end;
@@ -1107,6 +1136,13 @@ do $$ begin
   begin perform harita_oku('00000000-0000-0000-0000-000000000701', 'tum', 12, 7); raise exception 'should have failed';
   exception when insufficient_privilege then null; end;
   begin perform mahalle_yer('00000000-0000-0000-0000-000000000701', 6::smallint, 'Çankaya', 0); raise exception 'should have failed';
+  exception when insufficient_privilege then null; end;
+  if (mahalle_overview()->>'konum')::boolean is not true or mahalle_overview() ? 'lat' then raise exception 'overview location flag wrong'; end if;
+  begin perform mahalle_konum_sil('00000000-0000-0000-0000-000000000701'); raise exception 'should have failed';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform lat from mahalle;
+    if found then raise exception 'RLS leak: mahalle location readable'; end if;
   exception when insufficient_privilege then null; end;
   begin perform meydan_ac('00000000-0000-0000-0000-000000000701', null, '{"key":"x#0","name":"X","emblem":"circle","color":"teal","level":1}', 24, 0); raise exception 'should have failed';
   exception when insufficient_privilege then null; end;

@@ -16,7 +16,11 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "blockedPermissions": [
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png",
@@ -51,8 +55,22 @@
         }
       ],
       "expo-asset",
-      ["expo-localization", { "supportedLocales": ["tr", "en"] }]
+      ["expo-localization", { "supportedLocales": ["tr", "en"] }],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "StreetBorn uses your approximate location to put your mahalle on the map and show the mahalleler near you.",
+          "locationAlwaysAndWhenInUsePermission": false,
+          "locationAlwaysPermission": false,
+          "motionUsagePermission": false,
+          "locationFullAccuracyPermission": false,
+          "isIosReducedAccuracyByDefault": true
+        }
+      ]
     ],
+    "locales": {
+      "tr": { "NSLocationWhenInUseUsageDescription": "StreetBorn, mahalleni haritaya yerleştirmek ve yakındaki mahalleleri göstermek için konumunu yaklaşık olarak kullanır." }
+    },
     "scheme": "streetborn",
     "experiments": {
       "baseUrl": "/streetborn"
