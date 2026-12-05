@@ -5,7 +5,7 @@ import { router, usePathname } from 'expo-router';
 import { Stack, type StackNavigationOptions } from 'expo-router/js-stack';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Platform, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -16,6 +16,7 @@ import { colors } from '../theme.ts';
 import { preloadModels } from '../ui/Model3D.tsx';
 import { useReduceMotion } from '../ui/motion.tsx';
 import { OverlayHost } from '../ui/overlay.tsx';
+import { StudioIntro } from '../ui/studio.tsx';
 
 void SplashScreen.preventAutoHideAsync();
 // Same 250 ms fade as the web boot screen.
@@ -76,10 +77,11 @@ export default function RootLayout() {
   // The player's own 3D model starts loading with the app, so the hub shows it at once.
   const hero = useGame(s => s.character?.hero);
   useEffect(() => { if (hero) preloadModels([HERO_MODEL[hero]]); }, [hero]);
-  // Until then the native splash (app) or the HTML boot screen (web) stays up.
-  useEffect(() => {
-    if ((loaded || error) && ready) { void SplashScreen.hideAsync(); hideBoot(); }
-  }, [loaded, error, ready]);
+  // The native splash (app) or the HTML boot screen (web) hands over to the studio logo as
+  // soon as React is up; the logo covers the rest of the loading and then fades to the app.
+  const [intro, setIntro] = useState(true);
+  useEffect(() => { void SplashScreen.hideAsync(); hideBoot(); }, []);
+  const up = (loaded || !!error) && ready;
   // The router does not pick which screen of a newly active group opens first, so
   // setup is entered explicitly: mahalle choice, then character creation.
   const stage = !ready ? null : setup ? (hasMahalle ? '/karakter' : '/mahalle-secim') : null;
@@ -97,7 +99,6 @@ export default function RootLayout() {
     const id = setTimeout(() => { if (stage && path.current !== stage) router.replace(stage); }, 120);
     return () => clearTimeout(id);
   }, [stage, loaded]);
-  if ((!loaded && !error) || !ready) return null;
 
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: colors.ink }}>
@@ -109,7 +110,8 @@ export default function RootLayout() {
           <meta name="apple-mobile-web-app-title" content="StreetBorn" />
         </Head>
       )}
-      <SafeAreaProvider>
+      {intro && <StudioIntro ready={up} onDone={() => setIntro(false)} />}
+      {up && <SafeAreaProvider>
         {/* On a desktop browser, keep the phone-sized layout centred. */}
         <View style={{ flex: 1, backgroundColor: colors.ink, width: '100%', maxWidth: Platform.OS === 'web' ? 480 : undefined, alignSelf: 'center', overflow: 'hidden' }}>
           <StatusBar style="light" />
@@ -154,7 +156,7 @@ export default function RootLayout() {
           </Stack>
           <OverlayHost />
         </View>
-      </SafeAreaProvider>
+      </SafeAreaProvider>}
     </GestureHandlerRootView>
   );
 }
