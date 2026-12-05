@@ -1,0 +1,52 @@
+name: Build Android APK (test)
+
+# Builds StreetBorn.apk on a Linux runner for testing on an Android phone: download the
+# artifact, open it on the phone and allow installing from this source. The APK is signed
+# with the debug key that the Expo template uses for release builds, so it installs but
+# cannot go to the Play Store. Run it by hand: Actions > this workflow > Run workflow.
+on:
+  workflow_dispatch:
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # The web baseUrl (/streetborn) has no meaning in a native build.
+      EXPO_BASE_URL: ''
+      # Google Maps on Android (the Çevre map). Without it the app falls back to the drawn map.
+      GOOGLE_MAPS_ANDROID_KEY: ${{ secrets.GOOGLE_MAPS_ANDROID_KEY || vars.GOOGLE_MAPS_ANDROID_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Check the Google Maps key
+        run: |
+          if [ -z "$GOOGLE_MAPS_ANDROID_KEY" ]; then
+            echo "::warning::GOOGLE_MAPS_ANDROID_KEY is not set (Settings > Secrets and variables > Actions). This APK will show the drawn map instead of Google Maps."
+          fi
+      - run: npm ci
+      - name: Bundle the 3D match for the WebView
+        run: npm run build:match-webview --workspace apps/mobile
+      - name: Generate the native Android project (not committed)
+        working-directory: apps/mobile
+        run: npx expo prebuild -p android
+      - name: Build the release APK
+        working-directory: apps/mobile/android
+        run: ./gradlew assembleRelease --no-daemon
+      - name: Print the signing fingerprint (for restricting the Maps key)
+        working-directory: apps/mobile/android
+        run: keytool -list -v -keystore app/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1|SHA256" || true
+      - name: Name the APK
+        run: cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk StreetBorn.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StreetBorn-apk
+          path: StreetBorn.apk
+          retention-days: 7
