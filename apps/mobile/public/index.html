@@ -44,24 +44,24 @@
     <link rel="preload" href="fonts/Inter_500Medium.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="fonts/Inter_600SemiBold.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="fonts/Inter_700Bold.woff2" as="font" type="font/woff2" crossorigin />
-    <!-- Boot screen: painted with the HTML, before any JavaScript arrives.
-         The root layout fades it out once the first screen is ready. -->
+    <!-- Boot screen: painted with the HTML, before any JavaScript arrives. It shows the studio's
+         logo where the app's StudioIntro (src/ui/studio.tsx) then animates it; the root layout
+         fades it out as soon as React is up. -->
     <style>
       #boot {
         position: fixed; inset: 0; z-index: 10;
-        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px;
-        background: #0d0d0d; color: #7f8185;
+        display: flex; align-items: center; justify-content: center;
+        background: #f2f4ef; color: #5c5c5c;
         font: 500 13px/1.4 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
         transition: opacity 250ms cubic-bezier(.2,.8,.2,1);
       }
       #boot.out { opacity: 0; pointer-events: none; }
-      #boot svg { width: 88px; height: 88px; animation: boot-in 400ms cubic-bezier(.2,.8,.2,1) both; }
-      #boot .track { width: 132px; height: 4px; border-radius: 2px; background: #262626; overflow: hidden; }
-      #boot .bar { width: 40%; height: 100%; border-radius: 2px; background: #cffd5c; animation: boot-bar 1.1s cubic-bezier(.45,0,.55,1) infinite; }
-      @keyframes boot-in { from { opacity: 0; transform: scale(.92); } }
+      #boot img { width: min(260px, 100vw - 64px); height: auto; aspect-ratio: 1200 / 334; }
+      #boot .load { position: absolute; left: 0; right: 0; top: calc(50% + 72px); display: flex; flex-direction: column; align-items: center; gap: 16px; }
+      #boot .track { width: 132px; height: 4px; border-radius: 2px; background: #dde0d8; overflow: hidden; }
+      #boot .bar { width: 40%; height: 100%; border-radius: 2px; background: #18b46b; animation: boot-bar 1.1s cubic-bezier(.45,0,.55,1) infinite; }
       @keyframes boot-bar { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
       @media (prefers-reduced-motion: reduce) {
-        #boot svg { animation: none; }
         #boot .bar { width: 100%; animation: boot-pulse 1.6s ease-in-out infinite; }
         @keyframes boot-pulse { 50% { opacity: .35; } }
       }
@@ -71,9 +71,11 @@
   <body>
     <noscript> StreetBorn'u oynamak için JavaScript'i açman gerekiyor. </noscript>
     <div id="boot" role="progressbar" aria-label="StreetBorn yükleniyor" aria-busy="true">
-      <svg viewBox="0 -158.509 1158.509 1158.509" aria-hidden="true"><path d="M342.020 -939.693 A1000.000 1000.000 0 0 0 -906.193 -422.864 A219.969 219.969 0 1 0 -487.022 -337.481 A618.034 618.034 0 0 1 342.020 -939.693 Z" fill="#CFFD5C" transform="translate(814.415 185.585) rotate(104.8251) scale(0.779228 -0.779228) translate(706.858 329.847)"/><circle cx="814.415" cy="185.585" r="300.283" fill="#FFFFFF" stroke="#0D0D0D" stroke-width="87.621" paint-order="stroke"/></svg>
-      <div class="track"><div class="bar"></div></div>
-      <div id="boot-note">Saha hazırlanıyor</div>
+      <img src="guudlab-logo.png" alt="GUUDLAB Game Studio" />
+      <div class="load">
+        <div class="track"><div class="bar"></div></div>
+        <div id="boot-note">Saha hazırlanıyor</div>
+      </div>
     </div>
     <script>
       // On a slow connection, say so instead of leaving the player guessing.

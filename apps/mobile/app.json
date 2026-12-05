@@ -48,10 +48,11 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/splash-icon.png",
-          "imageWidth": 120,
+          "image": "./assets/brand/guudlab-logo.png",
+          "imageWidth": 260,
           "resizeMode": "contain",
-          "backgroundColor": "#0D0D0D"
+          "backgroundColor": "#F2F4EF",
+          "android": { "image": "./assets/brand/guudlab-mark-android.png", "imageWidth": 160 }
         }
       ],
       "expo-asset",
