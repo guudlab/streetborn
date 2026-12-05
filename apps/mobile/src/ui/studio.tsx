@@ -5,6 +5,7 @@ import Animated, {
   Easing, Extrapolation, ReduceMotion, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withTiming,
 } from 'react-native-reanimated';
 
+import { holdLoops, preloadSfx, sfxUnprompted } from '../audio/audio.ts';
 import { colors } from '../theme.ts';
 import { useReduceMotion } from './motion.tsx';
 
@@ -52,12 +53,18 @@ export function StudioIntro({ ready, onDone }: { ready: boolean; onDone: () => v
   useEffect(() => {
     t.value = withTiming(END, { duration: END, ...LINEAR });
     const id = setTimeout(() => setPlayed(true), END + GAME_HOLD);
-    return () => clearTimeout(id);
+    // The studio's sound starts with the sheen (also under Reduce Motion, which only drops the motion).
+    // The menu music waits until the intro leaves.
+    holdLoops(true);
+    preloadSfx(['studio_logo']);
+    const sound = setTimeout(() => sfxUnprompted('studio_logo'), SHEEN[0]);
+    return () => { clearTimeout(id); clearTimeout(sound); holdLoops(false); };
   }, [t]);
 
   const leave = () => {
     if (leaving.current) return;
     leaving.current = true;
+    holdLoops(false);
     out.value = withTiming(0, { duration: OUT, easing: Easing.in(Easing.cubic), reduceMotion: ReduceMotion.Never }, () => runOnJS(onDone)());
   };
   useEffect(() => { if (ready && played) leave(); });

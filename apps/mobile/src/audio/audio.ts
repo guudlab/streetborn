@@ -73,6 +73,14 @@ export function sfx(id: SfxId, gain = 1) {
   }
 }
 
+/**
+ * Plays an effect that no tap started (the startup logo). A browser refuses audio before the
+ * first gesture, and sfx() would mark the page as unlocked, so on the web it stays silent until then.
+ */
+export function sfxUnprompted(id: SfxId, gain = 1) {
+  if (unlocked) sfx(id, gain);
+}
+
 /** Creates the players for the effects a screen needs, so the first play has no delay. */
 export function preloadSfx(ids: SfxId[]) {
   for (const id of ids) if (!pools.get(id)?.length) pools.set(id, [createAudioPlayer(SFX[id].src)]);
@@ -85,6 +93,8 @@ let music: LoopId | null = null;
 let ambience: LoopId | null = null;
 let duck = 1;
 let foreground = true;
+// The startup logo holds the music back so its own sound is heard on its own.
+let held = false;
 // Browsers refuse to start audio before the first user gesture.
 let unlocked = Platform.OS !== 'web';
 
@@ -99,7 +109,7 @@ function loopPlayer(id: LoopId) {
 }
 
 function applyLoops() {
-  const on = useSound.getState().music && foreground && unlocked;
+  const on = useSound.getState().music && foreground && unlocked && !held;
   for (const id of Object.keys(LOOPS) as LoopId[]) {
     const wanted = on && (id === music || id === ambience);
     const p = wanted ? loopPlayer(id) : loops.get(id);
@@ -126,6 +136,12 @@ export function setMusic(id: LoopId | null) {
 export function setAmbience(id: LoopId | null) {
   if (ambience === id) return;
   ambience = id;
+  applyLoops();
+}
+
+/** Keeps the music and ambience silent while `on` is true; they start where the screens left them. */
+export function holdLoops(on: boolean) {
+  held = on;
   applyLoops();
 }
 
