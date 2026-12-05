@@ -1055,11 +1055,21 @@ begin
   r := harita_oku(a1, 'yakin', 12, 7);
   if jsonb_array_length(r->'list') <> 2 or (r->'list'->0->>'id')::uuid <> mb or (r->'list'->1->>'id')::uuid <> mc then raise exception 'near scope wrong: %', r->'list'; end if;
   if (r->'list'->0->>'dx')::int <> 2 or (r->'list'->0->>'dy')::int <> 1 or (r->'list'->1->>'dy')::int <> 4 then raise exception 'offsets wrong: %', r->'list'; end if;
-  if r::text like '%40.99%' or r::text like '%41.03%' then raise exception 'coordinates leave the database'; end if;
+  if (r->'mahalle'->>'lat')::numeric <> 40.99 or (r->'list'->1->>'lat')::numeric <> 41.03 then raise exception 'cells missing: %', r; end if;
+  -- The real map: what is inside the box, nearest to its middle first; nothing for a mahalle without a location.
+  r := harita_alan(a1, 40.9, 28.9, 41.1, 29.1, 40, 7);
+  if jsonb_array_length(r) <> 2 or (r->0->>'id')::uuid <> mc or (r->0->>'lng')::numeric <> 29.02 then raise exception 'box wrong: %', r; end if;
+  if jsonb_array_length(harita_alan(a1, 41.02, 28.9, 41.1, 29.1, 40, 7)) <> 1 then raise exception 'box not applied'; end if;
+  if jsonb_array_length(harita_alan(a1, 40.9, 28.9, 41.1, 29.1, 1, 7)) <> 1 then raise exception 'box limit ignored'; end if;
+  if jsonb_array_length(harita_alan(x1, 40.9, 28.9, 41.1, 29.1, 40, 7)) <> 0 then raise exception 'a player without a mahalle reads the box'; end if;
   if jsonb_array_length(harita_oku(a1, 'yakin', 12, 7, 3)->'list') <> 1 then raise exception 'radius ignored'; end if;
   if harita_oku(a1, 'ilce', 12, 7)->'list'->0 ? 'dx' then raise exception 'offsets outside the near scope'; end if;
   perform mahalle_gizle(c1, true);
-  if jsonb_array_length(harita_oku(a1, 'yakin', 12, 7)->'list') <> 1 then raise exception 'hidden mahalle near'; end if;
+  if jsonb_array_length(harita_oku(a1, 'yakin', 12, 7)->'list') <> 1 or jsonb_array_length(harita_alan(a1, 40.9, 28.9, 41.1, 29.1, 40, 7)) <> 1 then raise exception 'hidden mahalle near'; end if;
+  -- Without a location of our own we do not get to see where the others are.
+  update mahalle set lat = null, lng = null where id = mb;
+  if jsonb_array_length(harita_alan(b1, 40.9, 28.9, 41.1, 29.1, 40, 7)) <> 0 or harita_oku(b1, 'ilce', 12, 7)::text like '%40.99%' then raise exception 'cells shown to a mahalle without a location'; end if;
+  update mahalle set lat = 41.00, lng = 29.05 where id = mb;
   perform mahalle_gizle(c1, false);
   raise notice 'mahalle location: ok';
 
@@ -1139,6 +1149,8 @@ do $$ begin
   exception when insufficient_privilege then null; end;
   if (mahalle_overview()->>'konum')::boolean is not true or mahalle_overview() ? 'lat' then raise exception 'overview location flag wrong'; end if;
   begin perform mahalle_konum_sil('00000000-0000-0000-0000-000000000701'); raise exception 'should have failed';
+  exception when insufficient_privilege then null; end;
+  begin perform harita_alan('00000000-0000-0000-0000-000000000701', -90, -180, 90, 180, 60, 7); raise exception 'should have failed';
   exception when insufficient_privilege then null; end;
   begin
     perform lat from mahalle;

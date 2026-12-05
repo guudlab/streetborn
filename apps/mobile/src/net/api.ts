@@ -247,11 +247,11 @@ export interface HaritaMahalle {
   recent: boolean;
   /** Our [won, drawn, lost] against it. */
   record: [number, number, number];
-  /** In the "near" scope: whole kilometres east and north of our mahalle. */
-  dx?: number; dy?: number;
+  /** In the "near" scope: whole kilometres east and north of our mahalle, and its cell of about a kilometre. */
+  dx?: number; dy?: number; lat?: number; lng?: number;
 }
 export interface Harita {
-  mahalle: { id: string; il: number | null; ilce: string | null; gizli: boolean; captain: boolean; yerAt: string | null; level: number; konum: boolean };
+  mahalle: { id: string; il: number | null; ilce: string | null; gizli: boolean; captain: boolean; yerAt: string | null; level: number; konum: boolean; lat: number | null; lng: number | null };
   scope: HaritaScope | null; scopes: HaritaScope[];
   list: HaritaMahalle[];
   meydan: Meydanlar;
@@ -259,6 +259,9 @@ export interface Harita {
 export interface HaritaKadro { id: string; name: string; members: { playerId: string; nick: string | null; level: number; captain: boolean }[]; hidden: number }
 
 export const loadHarita = (scope?: HaritaScope) => call<Harita>('mahalle', { action: 'harita', scope });
+/** The mahalleler with a location inside a box of the real map. */
+export const loadHaritaAlan = (box: { south: number; west: number; north: number; east: number }) =>
+  call<{ list: HaritaMahalle[] }>('mahalle', { action: 'harita-alan', ...box });
 export const loadKadro = (id: string) => call<HaritaKadro>('mahalle', { action: 'kadro', id });
 export const loadMeydanlar = () => call<Meydanlar>('mahalle', { action: 'meydanlar' });
 export const openMeydan = (target: { id: string } | { bot: string }) => call<{ ok: true; id: string }>('mahalle', { action: 'meydan', ...target });

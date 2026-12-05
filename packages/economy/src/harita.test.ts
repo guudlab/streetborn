@@ -9,11 +9,14 @@ import {
   haritaAlan,
   haritaBot,
   haritaBots,
+  haritaBotYer,
   haritaKm,
   haritaLayout,
   haritaScopes,
   konumGecerli,
   konumHucre,
+  konumKaydir,
+  kutuGecerli,
   ilAdi,
   settleMeydan,
   yerGecerli,
@@ -197,5 +200,23 @@ describe('location', () => {
   it('shows whole kilometres, at least one', () => {
     expect(haritaKm(0, 0)).toBe(1);
     expect(haritaKm(3, 4)).toBe(5);
+  });
+
+  it('gives a near bot a steady place 2 to 6 km away', () => {
+    const at = haritaBotYer('self', 'ilce:34:Kadıköy#0');
+    expect(at).toEqual(haritaBotYer('self', 'ilce:34:Kadıköy#0'));
+    const km = Math.sqrt(at.dx ** 2 + at.dy ** 2);
+    expect(km).toBeGreaterThanOrEqual(1);
+    expect(km).toBeLessThanOrEqual(7);
+    const cell = konumKaydir(40.99, 29.03, 0, 11);
+    expect(cell).toEqual({ lat: 41.09, lng: 29.03 });
+    expect(konumKaydir(40.99, 29.03, 8, 0).lng).toBeCloseTo(29.13, 1);
+  });
+
+  it('accepts only a sane map box', () => {
+    expect(kutuGecerli(40.9, 28.9, 41.1, 29.1)).toBe(true);
+    expect(kutuGecerli(41.1, 28.9, 40.9, 29.1)).toBe(false);
+    expect(kutuGecerli(40.9, 28.9, 91, 29.1)).toBe(false);
+    expect(kutuGecerli(Number.NaN, 28.9, 41.1, 29.1)).toBe(false);
   });
 });

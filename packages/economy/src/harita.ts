@@ -153,6 +153,29 @@ export function haritaLayout(selfId: string, list: readonly (string | HaritaYer)
   });
 }
 
+/** Kilometres east (`dx`) and north (`dy`) of a cell, as a cell: where a bot stands on the real map. */
+export function konumKaydir(lat: number, lng: number, dx: number, dy: number): { lat: number; lng: number } {
+  const cos = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+  return { lat: Math.round((lat + dy / 110.57) * 100) / 100, lng: Math.round((lng + dx / (111.32 * cos)) * 100) / 100 };
+}
+
+/**
+ * Where a bot of the "near" map stands around the viewer's mahalle: 2 to 6 km away, in a
+ * direction drawn from its key and the viewer, so it stays put between visits.
+ */
+export function haritaBotYer(selfId: string, key: string): { dx: number; dy: number } {
+  const next = rng(`${selfId}:${key}:yer`);
+  const km = 2 + next(5);
+  const angle = (next(360) * Math.PI) / 180;
+  return { dx: Math.round(km * Math.cos(angle)), dy: Math.round(km * Math.sin(angle)) };
+}
+
+/** A map box is sane: inside the world, south below north, west left of east. */
+export function kutuGecerli(south: number, west: number, north: number, east: number): boolean {
+  return [south, west, north, east].every(Number.isFinite)
+    && south >= -90 && north <= 90 && south < north && west >= -180 && east <= 180 && west < east;
+}
+
 /** Distance to show for a near mahalle, in whole kilometres (never below 1: cells are that coarse). */
 export function haritaKm(dx: number, dy: number): number {
   return Math.max(1, Math.round(Math.sqrt(dx * dx + dy * dy)));

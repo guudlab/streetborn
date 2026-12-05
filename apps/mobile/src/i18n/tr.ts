@@ -1443,6 +1443,7 @@ export const tr = {
   'yer.visible': 'Haritada görün',
   'yer.visibleNote': 'Kapatırsan başka mahalleler sizi göremez ve meydan okuyamaz.',
   'cevre.scope.yakin': 'Yakın',
+  'cevre.map.home': 'Mahalleme dön',
   'cevre.km': '{n} km',
   'cevre.konum.cta': 'Yakındaki mahalleleri gör',
   'cevre.konum.note': 'Konumu aç, harita çevrendeki mahalleleri göstersin.',

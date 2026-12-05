@@ -3,9 +3,10 @@
 -- within a radius, nearest first.
 --
 -- What is stored is a cell, not a point: latitude and longitude rounded to 0.01 degree
--- (about 1 km), on the mahalle row only. No player's location is stored, and nothing here
--- is readable by clients: the columns sit behind the same service-role functions as the
--- rest of the map, which hand out whole-kilometre offsets between two mahalleler.
+-- (about 1 km), on the mahalle row only. No player's location is stored. The columns are
+-- not readable by clients: they sit behind the same service-role functions as the rest of
+-- the map, which hand the cells of visible mahalleler to members of a mahalle that has a
+-- location itself, so the app can draw them on a real map.
 
 alter table public.mahalle
   add column lat numeric(4, 2),
@@ -66,8 +67,8 @@ end $$;
 
 -- The map for the caller's mahalle, as before, plus the scope 'yakin': the visible
 -- mahalleler with a location within p_radius_km of ours, nearest first. Those rows carry
--- 'dx' and 'dy', whole kilometres east and north of us. The other scopes keep their order
--- (nearest in level first) and carry no offsets.
+-- 'dx' and 'dy', whole kilometres east and north of us, and their cell ('lat', 'lng'). The
+-- other scopes keep their order (nearest in level first) and carry neither.
 drop function public.harita_oku(uuid, text, integer, integer);
 create function public.harita_oku(p_player uuid, p_scope text, p_limit integer, p_rematch_days integer,
                                   p_radius_km integer default 15) returns jsonb
@@ -80,7 +81,7 @@ language sql stable security definer set search_path = public as $$
   select jsonb_build_object(
     'mahalle', jsonb_build_object(
       'id', me.id, 'il', me.il, 'ilce', me.ilce, 'gizli', me.harita_gizli, 'captain', me.captain_id is not distinct from p_player,
-      'yerAt', me.yer_at, 'level', me.level, 'konum', me.lat is not null),
+      'yerAt', me.yer_at, 'level', me.level, 'konum', me.lat is not null, 'lat', me.lat, 'lng', me.lng),
     'list', case when me.il is null or (p_scope = 'yakin' and me.lat is null) then '[]'::jsonb else (
       select coalesce(jsonb_agg(t.row order by t.rank, t.gap, t.id), '[]'::jsonb)
         from (
@@ -94,7 +95,7 @@ language sql stable security definer set search_path = public as $$
                                       where x.opened_at > now() - make_interval(days => p_rematch_days)
                                         and ((x.mahalle_id = me.id and x.rakip_id = m.id) or (x.mahalle_id = m.id and x.rakip_id = me.id))),
                    'record', meydan_karne(me.id, m.id))
-                 || case when p_scope = 'yakin' then jsonb_build_object('dx', round(d.dx)::integer, 'dy', round(d.dy)::integer)
+                 || case when p_scope = 'yakin' then jsonb_build_object('dx', round(d.dx)::integer, 'dy', round(d.dy)::integer, 'lat', m.lat, 'lng', m.lng)
                          else '{}'::jsonb end as row
             from mahalle m
             cross join lateral (
@@ -136,8 +137,48 @@ language sql stable security definer set search_path = public as $$
   from me;
 $$;
 
-revoke execute on function public.mahalle_yer, public.mahalle_konum_sil, public.harita_oku from public, anon, authenticated;
-grant execute on function public.mahalle_yer, public.mahalle_konum_sil, public.harita_oku to service_role;
+-- The real map as it is panned and zoomed: the visible mahalleler with a location inside
+-- the box, nearest to its middle first, in the shape of harita_oku's rows with their cell.
+-- Only for a caller whose own mahalle has a location; anyone else gets an empty list.
+create function public.harita_alan(p_player uuid, p_south numeric, p_west numeric, p_north numeric, p_east numeric,
+                                   p_limit integer, p_rematch_days integer) returns jsonb
+language sql stable security definer set search_path = public as $$
+  with me as (
+    select m.*, mahalle_seviye(m.id) as level
+      from mahalle m join mahalle_uye u on u.mahalle_id = m.id
+     where u.player_id = p_player and m.lat is not null
+  )
+  select coalesce((
+    select jsonb_agg(t.row order by t.rank, t.id)
+      from (
+        select m.id,
+               power(m.lat - (p_south + p_north) / 2, 2) + power(m.lng - (p_west + p_east) / 2, 2) as rank,
+               jsonb_build_object(
+                 'id', m.id, 'name', m.name, 'emblem', m.emblem, 'color', m.color, 'il', m.il, 'ilce', m.ilce,
+                 'level', s.level, 'members', s.n, 'bot', false,
+                 'busy', exists (select 1 from meydan x where x.rakip_id = m.id and x.status = 'open'),
+                 'recent', exists (select 1 from meydan x
+                                    where x.opened_at > now() - make_interval(days => p_rematch_days)
+                                      and ((x.mahalle_id = me.id and x.rakip_id = m.id) or (x.mahalle_id = m.id and x.rakip_id = me.id))),
+                 'record', meydan_karne(me.id, m.id),
+                 'dx', round((m.lng - me.lng) * 111.32 * cos(radians(me.lat)))::integer,
+                 'dy', round((m.lat - me.lat) * 110.57)::integer,
+                 'lat', m.lat, 'lng', m.lng) as row
+          from me
+          join mahalle m on m.id <> me.id and m.lat is not null and not m.harita_gizli
+                        and m.lat between p_south and p_north and m.lng between p_west and p_east
+          cross join lateral (
+            select greatest(1, round(avg(p.level))::integer) as level, count(*)::integer as n
+              from mahalle_uye u join players p on p.id = u.player_id where u.mahalle_id = m.id
+          ) s
+         where s.n > 0
+         order by rank, m.id
+         limit least(greatest(p_limit, 1), 60)
+      ) t), '[]'::jsonb);
+$$;
+
+revoke execute on function public.mahalle_yer, public.mahalle_konum_sil, public.harita_oku, public.harita_alan from public, anon, authenticated;
+grant execute on function public.mahalle_yer, public.mahalle_konum_sil, public.harita_oku, public.harita_alan to service_role;
 
 -- mahalle_overview() says whether the mahalle has a location, never where.
 create or replace function public.mahalle_overview() returns jsonb

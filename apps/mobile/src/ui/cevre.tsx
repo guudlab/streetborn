@@ -22,7 +22,7 @@ const SEA = '#111B24';
 const PITCH = '#18230F';
 
 /** Aspect of the map: 1000 x 1000 layout units drawn 4:5. */
-const MAP_RATIO = 1.25;
+export const MAP_RATIO = 1.25;
 
 /** The drawn ground: city blocks, two roads, a strip of sea and two pitches. Static, so it renders once. */
 const Ground = memo(function Ground({ width, height }: { width: number; height: number }) {

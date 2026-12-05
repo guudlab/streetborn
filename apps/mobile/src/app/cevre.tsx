@@ -9,6 +9,7 @@ import { ApiError, loadHarita, loadKadro, openMeydan, type Harita, type HaritaKa
 import { colors, radius } from '../theme.ts';
 import { MapCanvas, MeydanRow, scopeLabel, Segmented, yerText } from '../ui/cevre.tsx';
 import { Emblem } from '../ui/emblem.tsx';
+import { REAL_MAP, RealMap } from '../ui/gercekHarita';
 import { Icon } from '../ui/Icon.tsx';
 import { buzz, Cta, Ghost, H3, T } from '../ui/kit.tsx';
 import { BotTag } from '../ui/mahalle-mac.tsx';
@@ -96,7 +97,10 @@ export default function Cevre() {
                 options={data.scopes.map(s => ({ value: s, label: scopeLabel(s, me.il!, me.ilce!) }))}
               />
             )}
-            <MapCanvas self={mahalle} list={data.list} selected={selected} onPick={pick} />
+            {/* Near, on a phone: the real map, which can be zoomed out to every mahalle. Elsewhere the drawn one. */}
+            {REAL_MAP && scope === 'yakin' && me.lat !== null && me.lng !== null
+              ? <RealMap self={mahalle} center={{ lat: me.lat, lng: me.lng }} list={data.list} selected={selected} onPick={pick} />
+              : <MapCanvas self={mahalle} list={data.list} selected={selected} onPick={pick} />}
             {!me.konum && me.captain && (
               <PressableScale
                 to={0.99} accessibilityRole="button" accessibilityLabel={t('cevre.konum.cta')} onPress={() => { buzz(); router.push('/mahalle-yer'); }}

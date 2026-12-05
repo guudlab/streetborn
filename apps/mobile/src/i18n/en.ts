@@ -1444,6 +1444,7 @@ export const en: Record<Key, string> = {
   'yer.visible': 'Show on the map',
   'yer.visibleNote': 'When off, other blocks can’t see or challenge you.',
   'cevre.scope.yakin': 'Nearby',
+  'cevre.map.home': 'Back to my block',
   'cevre.km': '{n} km',
   'cevre.konum.cta': 'See the blocks near you',
   'cevre.konum.note': 'Turn on location and the map shows the blocks around you.',

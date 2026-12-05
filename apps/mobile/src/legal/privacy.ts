@@ -36,12 +36,13 @@ export const PRIVACY: Record<Lang, Policy> = {
         title: 'Diğer oyuncular ne görür',
         body: [
           'Takma adın, seviyen, karakterin, mahalle maç puanların ve haftalık derbi skorun mahallendeki oyunculara görünür. E-posta adresini kimse görmez.',
-          'Mahallen haritadaysa adı, arması, seçilen il ve ilçesi, oyuncu sayısı ve ortalama seviyesi diğer oyunculara görünür. Mahallenin konumu varsa yakındaki mahalleler sizi haritalarında görür ve aranızdaki mesafeyi kilometre olarak (en az 1 km) görür; koordinat kimseye gösterilmez. Kadrodaki takma adlar ve seviyeler de görünür; aramayı kapatan oyuncuların adı gösterilmez. Kaptan mahalleyi haritadan gizleyebilir.',
+          'Mahallen haritadaysa adı, arması, seçilen il ve ilçesi, oyuncu sayısı ve ortalama seviyesi diğer oyunculara görünür. Mahallenin konumu varsa, konumu olan diğer mahallelerin oyuncuları sizi haritada yaklaşık 1 km\'lik alanınızın içinde bir noktada ve aranızdaki mesafeyle (en az 1 km) görür. Tam konum hiçbir zaman saklanmaz ve gösterilmez. Kadrodaki takma adlar ve seviyeler de görünür; aramayı kapatan oyuncuların adı gösterilmez. Kaptan mahalleyi haritadan gizleyebilir.',
         ],
       },
       {
         title: 'Verilerin nerede',
         body: [
+          'Telefonda harita, iPhone\'da Apple Haritalar, Android\'de Google Haritalar ile çizilir. Haritayı açtığında bu hizmetler, harita görüntüsünü göndermek için baktığın bölgeyi ve cihazının IP adresini kendi gizlilik politikalarına göre işler. Onlara oyuncu kimliğin ya da mahallelerin listesi gönderilmez.',
           'Oyun sunucusu ve veritabanı Supabase altyapısında çalışır. Web sürümü Cloudflare üzerinden sunulur. Bu hizmetler verileri yalnızca oyunu çalıştırmak için işler.',
           'Elmas paketlerini telefonda App Store veya Google Play üzerinden satın alırsın. Satın almanı doğrulamak için RevenueCat, oyuncu kimliğini ve mağazanın satın alma kaydını (ürün, işlem numarası, fiyat, ülke) işler. Kart bilgilerin mağazada kalır; ne biz ne de RevenueCat onları görür.',
           'Uygulamaya reklam eklendiğinde bu metin, kullanılan hizmetlerle birlikte güncellenecek.',
@@ -87,12 +88,13 @@ export const PRIVACY: Record<Lang, Policy> = {
         title: 'What other players see',
         body: [
           'Your nickname, level, character, mahalle match points and weekly derby score are visible to the players in your mahalle. Nobody sees your email address.',
-          'If your mahalle is on the map, its name, crest, chosen province and district, number of players and average level are visible to other players. If it has a location, nearby mahalleler see it on their map with the distance between you in kilometres (never less than 1 km); coordinates are shown to no one. So are the nicknames and levels in its squad; players who turned search off are not named. The captain can hide the mahalle from the map.',
+          'If your mahalle is on the map, its name, crest, chosen province and district, number of players and average level are visible to other players. If it has a location, players of other mahalleler that have one see it on the map at a spot inside its area of about 1 km, with the distance between you (never less than 1 km). An exact location is never stored or shown. So are the nicknames and levels in its squad; players who turned search off are not named. The captain can hide the mahalle from the map.',
         ],
       },
       {
         title: 'Where your data is',
         body: [
+          'On a phone the map is drawn by Apple Maps on iPhone and Google Maps on Android. When you open the map these services process the area you look at and your device’s IP address under their own privacy policies, in order to send the map image. They are not sent your player ID or the list of mahalleler.',
           'The game server and database run on Supabase. The web version is served by Cloudflare. These services process data only to run the game.',
           'You buy gem packs on your phone through the App Store or Google Play. To verify a purchase, RevenueCat processes your player ID and the store\'s purchase record (product, transaction ID, price, country). Your card details stay with the store; neither we nor RevenueCat see them.',
           'When ads are added to the app, this page will be updated with the services they use.',

@@ -7,9 +7,12 @@ import {
   haritaAlan,
   haritaBot,
   haritaBots,
+  haritaBotYer,
   haritaScopes,
   konumGecerli,
   konumHucre,
+  konumKaydir,
+  kutuGecerli,
   levelForXp,
   yerGecerli,
   type HaritaScope,
@@ -31,7 +34,7 @@ const SQL_ERRORS: Record<string, number> = {
 };
 
 interface HaritaRead {
-  mahalle: { id: string; il: number | null; ilce: string | null; gizli: boolean; captain: boolean; yerAt: string | null; level: number; konum: boolean };
+  mahalle: { id: string; il: number | null; ilce: string | null; gizli: boolean; captain: boolean; yerAt: string | null; level: number; konum: boolean; lat: number | null; lng: number | null };
   list: { id: string; name: string }[];
   botRecords: Record<string, [number, number, number]>;
   botRecent: string[];
@@ -47,6 +50,14 @@ async function meydanDurum(playerId: string, config: Awaited<ReturnType<typeof l
   const { data, error } = await admin.rpc('meydan_durum', { p_player: playerId });
   if (error) throw error;
   return data;
+}
+
+// The most pins one view of the real map carries.
+const HARITA_ALAN_LIMIT = 40;
+
+function botYer(selfId: string, key: string, lat: number, lng: number) {
+  const { dx, dy } = haritaBotYer(selfId, key);
+  return { dx, dy, ...konumKaydir(lat, lng, dx, dy) };
 }
 
 function fail(error: { message: string } | null) {
@@ -175,8 +186,22 @@ Deno.serve(handle(async (req) => {
         id: b.key, name: b.name, emblem: b.emblem, color: b.color, il: me.il, ilce: used === 'ilce' || used === 'yakin' ? me.ilce : null,
         level: b.level, members: null, bot: true, busy: false,
         recent: data.botRecent.includes(b.key), record: data.botRecords[b.key] ?? [0, 0, 0],
+        // Near, a bot has a place of its own around us, so it can stand on the real map too.
+        ...(used === 'yakin' && me.lat !== null && me.lng !== null ? botYer(me.id, b.key, me.lat, me.lng) : {}),
       }));
       return json({ mahalle: me, scope: used, scopes, list: [...data.list, ...bots], meydan });
+    }
+    case 'harita-alan': {
+      // The real map, panned or zoomed: the mahalleler with a location inside the visible box.
+      const box = [body.south, body.west, body.north, body.east];
+      if (!box.every((n) => typeof n === 'number') || !kutuGecerli(...(box as [number, number, number, number]))) throw new HttpError(400, 'bad_box');
+      const config = await loadEconomyConfig();
+      const { data, error } = await admin.rpc('harita_alan', {
+        p_player: playerId, p_south: box[0], p_west: box[1], p_north: box[2], p_east: box[3],
+        p_limit: HARITA_ALAN_LIMIT, p_rematch_days: config.mahalle.meydanRematchDays,
+      });
+      if (error) throw error;
+      return json({ list: data ?? [] });
     }
     case 'kadro': {
       const id = typeof body.id === 'string' ? body.id : '';
