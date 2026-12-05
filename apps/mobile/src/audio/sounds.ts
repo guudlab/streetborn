@@ -48,6 +48,9 @@ export const SFX = {
   pack_tear: { src: require('../../assets/audio/pack_tear.m4a'), gain: 0.8 },
   pack_burst: { src: require('../../assets/audio/pack_burst.m4a'), gain: 0.7 },
   pack_land: { src: require('../../assets/audio/pack_land.m4a'), gain: 0.75 },
+
+  // The studio's logo sound (Kaan's own file), played once under the startup logo's sheen.
+  studio_logo: { src: require('../../assets/audio/studio_logo.m4a'), gain: 0.8 },
 } as const;
 
 /** Looping beds. Only one music track and one ambience play at a time. */
