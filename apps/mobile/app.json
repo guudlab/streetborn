@@ -69,7 +69,7 @@
       ]
     ],
     "locales": {
-      "tr": { "NSLocationWhenInUseUsageDescription": "StreetBorn, mahalleni haritaya yerleştirmek ve yakındaki mahalleleri göstermek için konumunu yaklaşık olarak kullanır." }
+      "tr": { "ios": { "NSLocationWhenInUseUsageDescription": "StreetBorn, mahalleni haritaya yerleştirmek ve yakındaki mahalleleri göstermek için konumunu yaklaşık olarak kullanır." } }
     },
     "scheme": "streetborn",
     "experiments": {
