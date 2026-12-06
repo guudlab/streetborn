@@ -332,6 +332,29 @@ export interface Career {
   offers: CareerOffer[];
 }
 
+/** A real player in the club league: a teammate, a rival's player or a scorer. Nothing economic. */
+export interface SquadPlayer { id: string; kod: string; nick: string | null; level: number; goals: number; club?: string; me?: boolean }
+export interface Squad {
+  /** Real players of the caller's club (the caller aside), at most 10; `mateCount` counts them all. */
+  mates: SquadPlayer[];
+  mateCount: number;
+  /** Real players of the club asked for (today's rival), at most 5. */
+  rivals: SquadPlayer[];
+  /** The tier's ten top scorers of the running season. */
+  scorers: SquadPlayer[];
+  myGoals: number;
+  myRank: number;
+}
+
+/** Real players around the caller's club (kulup_kadro). Null without an active contract. */
+export async function loadSquad(rivalKey: string | null): Promise<Squad | null> {
+  await ensureSession();
+  const supabase = await client();
+  const { data, error } = await supabase.rpc('kulup_kadro', { p_rival: rivalKey });
+  if (error) throw new ApiError(error.message);
+  return (data as Squad | null) ?? null;
+}
+
 export interface GemGrant { coin: number; gem: number; levels: number[] }
 /** Runs the day's career work on the server (missed days, season end, salary, first offers, starting and level gems). */
 export const careerStatus = () =>
