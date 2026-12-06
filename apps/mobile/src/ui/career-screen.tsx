@@ -7,7 +7,7 @@ import { sfx } from '../audio/audio.ts';
 import { leagueToday, multiplierLabel, standings, tierName } from '../game/career.ts';
 import { num } from '../game/format.ts';
 import { useGame } from '../game/store.ts';
-import type { CareerOffer } from '../net/api.ts';
+import { loadSquad, type CareerOffer, type Squad, type SquadPlayer } from '../net/api.ts';
 import { colors, radius } from '../theme.ts';
 import { openEnergySheet } from './energy.tsx';
 import { Icon } from './Icon.tsx';
@@ -226,7 +226,99 @@ function Contract() {
           </View>
         </View>
       )}
+
+      <SquadSections rivalKey={today?.opponentKey ?? null} rivalName={today?.opponent ?? null} />
     </>
+  );
+}
+
+/**
+ * The real players around the club: teammates, the players of today's rival and the tier's
+ * top scorers. Display only: every player still plays their own league season.
+ */
+function SquadSections({ rivalKey, rivalName }: { rivalKey: string | null; rivalName: string | null }) {
+  const [squad, setSquad] = useState<Squad | null>(null);
+  useEffect(() => {
+    let live = true;
+    loadSquad(rivalKey).then(s => { if (live) setSquad(s); }).catch(e => console.warn('Could not load the squad', e));
+    return () => { live = false; };
+  }, [rivalKey]);
+  if (!squad) return null;
+
+  const own = squad.myGoals > 0 && !squad.scorers.some(p => p.me);
+  return (
+    <>
+      <View style={{ gap: 8 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><Ico name="oyuncu" size={24} /><Caps>{t('squad.title')}</Caps></View>
+        {squad.mates.length === 0
+          ? <T w={500} size={14} color={colors.g200}>{t('squad.empty')}</T>
+          : <People players={squad.mates} />}
+        {squad.mateCount > squad.mates.length && <T w={500} size={13} color={colors.g300}>{t('squad.more', { n: squad.mateCount - squad.mates.length })}</T>}
+      </View>
+
+      {squad.rivals.length > 0 && rivalName && (
+        <View style={{ gap: 8 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><Ico name="kulup" size={24} /><Caps>{t('squad.rival', { club: rivalName })}</Caps></View>
+          <People players={squad.rivals} />
+        </View>
+      )}
+
+      <View style={{ gap: 8 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><Ico name="ball" size={24} /><Caps>{t('squad.scorers')}</Caps></View>
+        {squad.scorers.length === 0
+          ? <T w={500} size={14} color={colors.g200}>{t('squad.scorersEmpty')}</T>
+          : (
+            <View style={{ borderRadius: 16, backgroundColor: colors.s1, borderWidth: 1, borderColor: colors.line, overflow: 'hidden' }}>
+              {squad.scorers.map((p, i) => <Scorer key={p.id} pos={i + 1} player={p} first={i === 0} />)}
+              {own && <Scorer pos={squad.myRank} player={{ id: 'me', kod: '', nick: t('squad.you'), level: 0, goals: squad.myGoals, me: true }} />}
+            </View>
+          )}
+      </View>
+    </>
+  );
+}
+
+const openPlayer = (id: string) => { buzz(); router.push({ pathname: '/oyuncu', params: { id } }); };
+const initials = (nick: string | null) => (nick ?? '?').slice(0, 2).toLocaleUpperCase('tr');
+
+/** Player cards in rows of three, like the mahalle members. A tap opens the profile. */
+function People({ players }: { players: SquadPlayer[] }) {
+  return (
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+      {players.map(p => (
+        <PressableScale
+          key={p.id} onPress={() => openPlayer(p.id)}
+          accessibilityRole="button" accessibilityLabel={`${p.nick ?? ''}, ${t('mahalle.home.level', { n: p.level })}, ${t('squad.goals', { n: p.goals })}`}
+          style={{ width: '31%', flexGrow: 1, maxWidth: '32%', alignItems: 'center', gap: 4, paddingVertical: 12, borderRadius: 16, backgroundColor: colors.s2 }}
+        >
+          <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: colors.s3, alignItems: 'center', justifyContent: 'center' }}>
+            <T w={600} size={14}>{initials(p.nick)}</T>
+          </View>
+          <T w={600} size={13} numberOfLines={1} style={{ maxWidth: '90%' }}>{p.nick}</T>
+          <T w={600} size={12} color={colors.g300}>{t('mahalle.home.level', { n: p.level })}</T>
+        </PressableScale>
+      ))}
+    </View>
+  );
+}
+
+function Scorer({ pos, player, first }: { pos: number; player: SquadPlayer; first?: boolean }) {
+  const c = player.me ? colors.l500 : colors.g100;
+  const row = (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, paddingHorizontal: 12, borderTopWidth: first ? 0 : 1, borderTopColor: colors.line, backgroundColor: player.me ? colors.l900 : 'transparent' }}>
+      <T w={600} size={13} color={c} style={{ width: 22 }}>{pos}</T>
+      <View style={{ flex: 1 }}>
+        <T w={player.me ? 700 : 600} size={14} color={c} numberOfLines={1}>{player.me ? t('squad.you') : player.nick}</T>
+        {player.club && <T w={500} size={12} color={colors.g300} numberOfLines={1}>{player.club}</T>}
+      </View>
+      <Amount icon="ball" size={18} textSize={15}>{player.goals}</Amount>
+    </View>
+  );
+  if (player.me) return <View accessible accessibilityLabel={`${pos}. ${t('squad.you')}, ${t('squad.goals', { n: player.goals })}`}>{row}</View>;
+  return (
+    <PressableScale onPress={() => openPlayer(player.id)} accessibilityRole="button" accessibilityLabel={`${pos}. ${player.nick ?? ''}, ${player.club ?? ''}, ${t('squad.goals', { n: player.goals })}`}>
+      {row}
+    </PressableScale>
   );
 }
 

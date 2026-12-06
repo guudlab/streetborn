@@ -1168,3 +1168,43 @@ do $$ begin
   raise notice 'mahalle map rls: ok';
 end $$;
 reset role;
+
+-- Real players in the club league: teammates, today's rival and the tier's top scorers.
+insert into auth.users select ('00000000-0000-0000-0000-00000000090' || i)::uuid from generate_series(1, 5) i;
+set role service_role;
+do $$
+declare
+  p uuid; s uuid; m uuid; i int;
+  clubs text[] := array['kartaltepe', 'kartaltepe', 'bogazici', 'kartaltepe', 'kartaltepe'];
+  goals int[] := array[1, 2, 3, 0, 0];
+begin
+  for i in 1..5 loop
+    p := ('00000000-0000-0000-0000-00000000090' || i)::uuid;
+    perform set_profile(p, 'Kadro' || i, '{}');
+    perform create_offers(p, jsonb_build_array(jsonb_build_object('kind', 'direct', 'tier', 0, 'clubKey', clubs[i], 'clubName', initcap(clubs[i]), 'salaryWeekly', 700)));
+    s := accept_offer(p, (select id from offers where player_id = p), '[]', 20, 50::smallint);
+    if goals[i] > 0 then
+      m := begin_fixture_match(p,(select version from wallets where player_id = p),3::smallint,now(),2::smallint,900 + i,3::smallint,40::smallint,40::smallint,70::smallint,80::smallint,now()+interval '20 min','league',s,0::smallint,null);
+      perform finish_match(m,p,5::smallint,4::smallint,goals[i]::smallint,0::smallint,3::smallint,1::smallint,80::smallint,90000,'[]'::jsonb,'{}',150,110,2,'{"trustDelta":4}');
+    end if;
+  end loop;
+  insert into blocks (blocker_id, blocked_id) values ('00000000-0000-0000-0000-000000000904', '00000000-0000-0000-0000-000000000901');
+  perform oyuncu_aranabilir('00000000-0000-0000-0000-000000000905', false);
+end $$;
+reset role;
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000901';
+do $$ declare k jsonb := kulup_kadro('bogazici'); begin
+  if jsonb_array_length(k->'mates') <> 1 or k->'mates'->0->>'nick' <> 'Kadro2' or (k->>'mateCount')::int <> 1 then raise exception 'mates wrong: %', k->'mates'; end if;
+  if jsonb_array_length(k->'rivals') <> 1 or k->'rivals'->0->>'nick' <> 'Kadro3' then raise exception 'rivals wrong: %', k->'rivals'; end if;
+  if jsonb_array_length(k->'scorers') <> 3 or k->'scorers'->0->>'nick' <> 'Kadro3' or (k->'scorers'->0->>'goals')::int <> 3 then raise exception 'scorers wrong: %', k->'scorers'; end if;
+  if (k->'scorers'->2->>'me')::boolean is not true or (k->>'myGoals')::int <> 1 or (k->>'myRank')::int <> 3 then raise exception 'own row wrong: %', k; end if;
+  if jsonb_array_length(kulup_kadro('kartaltepe')->'rivals') <> 0 then raise exception 'own club listed as rival'; end if;
+  if k::text like '%coin%' or k::text like '%salary%' then raise exception 'economy field leaked'; end if;
+  raise notice 'club squad: ok';
+end $$;
+set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000001';
+do $$ begin
+  if kulup_kadro() is not null then raise exception 'squad without a contract'; end if;
+  raise notice 'club squad without contract: ok';
+end $$;
+reset role;

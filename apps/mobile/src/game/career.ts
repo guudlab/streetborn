@@ -25,6 +25,8 @@ export interface LeagueToday {
   round: number;
   rounds: number;
   opponent: string;
+  /** Club key of the opponent, to ask for its real players. */
+  opponentKey: string;
   played: boolean;
 }
 
@@ -35,9 +37,10 @@ export function leagueToday(c: Career | null): LeagueToday | null {
   const rounds = leagueSchedule(season.teams.length).length;
   const round = daysBetween(season.startDay, c.today);
   if (round < 0 || round >= rounds) return null;
+  const rival = season.teams[playerOpponent(season.teams.length, round)]!;
   return {
     clubName: contract.clubName, tier: contract.tier, round, rounds,
-    opponent: season.teams[playerOpponent(season.teams.length, round)]!.name,
+    opponent: rival.name, opponentKey: rival.key,
     played: season.days.some(d => d.round === round),
   };
 }
