@@ -9,6 +9,10 @@ module.exports = ({ config }) => ({
     // Placeholder until the store bundle id is decided; the sideload workflow
     // (ios-sideload.yml) lets Sideloadly rewrite it for a free Apple ID.
     bundleIdentifier: process.env.IOS_BUNDLE_ID ?? 'com.guudlab.streetborn',
+    // Each sideload build gets its own build number (the workflow run number). iOS keeps the
+    // launch screen of an installed app cached and only redraws it for a new build, so with a
+    // fixed number an update kept showing the previous splash.
+    ...(process.env.IOS_BUILD_NUMBER ? { buildNumber: process.env.IOS_BUILD_NUMBER } : {}),
   },
   android: {
     ...config.android,
