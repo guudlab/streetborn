@@ -8,6 +8,7 @@ import {
   levelForXp,
   ligOpponent,
   ligRound,
+  sahaLevel,
   settleLigMatch,
   settleMahalleDay,
   weekStart,
@@ -18,9 +19,9 @@ import {
   type LigSide,
   type LigSideSettlement,
 } from '../../../packages/economy/src/index.ts';
-import { handle, HttpError, json } from '../_shared/http.ts';
+import { handle, json } from '../_shared/http.ts';
 import { settleMeydanlar } from '../_shared/meydan.ts';
-import { admin, loadEconomyConfig } from '../_shared/supabase.ts';
+import { admin, loadEconomyConfig, requireServiceKey } from '../_shared/supabase.ts';
 
 interface Row {
   mahalle_id: string;
@@ -37,8 +38,7 @@ interface Row {
 
 Deno.serve(handle(async (req) => {
   // Only the schedule (service role key) may call this.
-  const token = req.headers.get('Authorization')?.replace(/^Bearer\s+/i, '');
-  if (!token || token !== Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')) throw new HttpError(401, 'unauthorized');
+  await requireServiceKey(req);
 
   // Test mode (dev-tools): `{ mahalle }` closes only that mahalle's open day, ended or not,
   // and skips the league. The schedule sends no body.
@@ -59,6 +59,7 @@ Deno.serve(handle(async (req) => {
     groups.set(key, [...(groups.get(key) ?? []), row]);
   }
 
+  const sahaOf = await sahaLevels([...new Set([...groups.keys()].map((k) => k.split('|')[0]!))]);
   let settled = 0;
   for (const [key, rows] of groups) {
     const [mahalleId, day] = key.split('|') as [string, string];
@@ -66,7 +67,7 @@ Deno.serve(handle(async (req) => {
       playerId: r.player_id, goals: r.goals!, assists: r.assists!, opponentGoals: r.opponent_goals!, rating: r.rating!,
     }));
     const members: DayMember[] = rows.map((r) => ({ playerId: r.player_id, real: r.is_real }));
-    const settlement = settleMahalleDay({ mahalleId, day, contributions, members }, config);
+    const settlement = settleMahalleDay({ mahalleId, day, contributions, members, sahaLevel: sahaOf.get(mahalleId) }, config);
     const xpOf = new Map(rows.map((r) => [r.player_id, Number(r.xp)]));
 
     const { data: done, error: settleError } = await admin.rpc('settle_mahalle_day', {
@@ -77,7 +78,7 @@ Deno.serve(handle(async (req) => {
       p_result: settlement.result,
       p_summary: {
         counted: settlement.counted, fills: settlement.fills, motm: settlement.motm, turnout: settlement.turnout,
-        payouts: settlement.payouts.map((p) => ({ player: p.playerId, coin: p.coin, xp: p.xp, respect: p.respect })),
+        payouts: settlement.payouts.map((p) => ({ player: p.playerId, coin: p.coin, saha: p.saha, xp: p.xp, respect: p.respect })),
       },
       p_payouts: settlement.payouts.map((p) => ({
         player: p.playerId, coin: p.coin, xp: p.xp, respect: p.respect,
@@ -94,6 +95,21 @@ Deno.serve(handle(async (req) => {
   const meydan = await settleMeydanlar(config, null);
   return json({ settled, groups: groups.size, league, formed, meydan });
 }));
+
+/** The mahalle sahası level open now for each mahalle: its members' share of the day's coin. */
+async function sahaLevels(ids: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (ids.length === 0) return out;
+  const now = Date.now();
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data, error } = await admin.from('mahalle').select('id, saha_seviye, saha_acilis').in('id', ids.slice(i, i + 200));
+    if (error) throw error;
+    for (const m of (data ?? []) as { id: string; saha_seviye: number; saha_acilis: string | null }[]) {
+      out.set(m.id, sahaLevel(m.saha_seviye, m.saha_acilis ? Date.parse(m.saha_acilis) : null, now));
+    }
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------------------
 // Mahalle Ligi
@@ -119,8 +135,10 @@ async function settleLeague(config: EconomyConfig): Promise<number> {
   });
   if (error) throw error;
 
+  const rounds = (data ?? []) as PendingRound[];
+  const sahaOf = await sahaLevels([...new Set(rounds.flatMap((r) => r.teams.map((t) => t.mahalleId).filter((id): id is string => !!id)))]);
   let settled = 0;
-  for (const round of (data ?? []) as PendingRound[]) {
+  for (const round of rounds) {
     const xpOf = new Map<string, number>([
       ...round.members.map((m): [string, number] => [m.playerId, Number(m.xp)]),
       ...round.contributions.map((c): [string, number] => [c.playerId, Number(c.xp)]),
@@ -136,6 +154,7 @@ async function settleLeague(config: EconomyConfig): Promise<number> {
           playerId: c.playerId, goals: c.goals, assists: c.assists, opponentGoals: c.opponentGoals, rating: c.rating,
         })),
         members: round.members.filter((m) => m.mahalleId === t.mahalleId).map((m) => ({ playerId: m.playerId, real: m.real })),
+        sahaLevel: sahaOf.get(t.mahalleId),
       };
     };
     const payout = (p: DayPayout) => ({
@@ -149,7 +168,7 @@ async function settleLeague(config: EconomyConfig): Promise<number> {
       result: s.result,
       summary: {
         counted: s.counted, fills: s.fills, motm: s.motm, turnout: s.turnout, halves: s.halves,
-        payouts: s.payouts.map((p) => ({ player: p.playerId, coin: p.coin, xp: p.xp, respect: p.respect })),
+        payouts: s.payouts.map((p) => ({ player: p.playerId, coin: p.coin, saha: p.saha, xp: p.xp, respect: p.respect })),
       },
       payouts: s.payouts.map(payout),
     });

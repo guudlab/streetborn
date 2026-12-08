@@ -13,6 +13,7 @@ import { Shell } from '../ui/mahalle.tsx';
 import { Amount, Ico } from '../ui/sade.tsx';
 import { CevreCard } from '../ui/cevre.tsx';
 import { LigCard } from '../ui/mahalle-lig.tsx';
+import { SahaCard } from '../ui/saha.tsx';
 import { TodayCard } from '../ui/mahalle-mac.tsx';
 import { closeSheet, openSheet, SheetText, toast } from '../ui/overlay.tsx';
 import { t } from '../i18n/index.ts';
@@ -20,7 +21,7 @@ import { PressableScale } from '../ui/motion.tsx';
 
 const MAX_UYE = DEFAULT_CONFIG.mahalle.maxMembers;
 
-// The player's mahalle: today's match, the map of the mahalleler around, the Mahalle Ligi group, squad, invite code and link, leave.
+// The player's mahalle: today's match, the shared pitch, the map of the mahalleler around, the Mahalle Ligi group, squad, invite code and link, leave.
 
 async function shareInvite(name: string, code: string) {
   const link = `${INVITE_BASE}/davet/${code}`;
@@ -76,6 +77,8 @@ export default function Mahalle() {
       </View>
 
       <TodayCard />
+
+      <SahaCard />
 
       <CevreCard />
 

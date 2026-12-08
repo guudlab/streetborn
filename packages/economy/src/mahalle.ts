@@ -1,5 +1,6 @@
 import type { EconomyConfig } from './config.ts';
 import { rng, weighted } from './random.ts';
+import { sahaIncome } from './saha.ts';
 
 /** Turkey has no daylight saving time since 2016, so a fixed +3 h offset is exact. */
 const ISTANBUL_OFFSET_MS = 3 * 3_600_000;
@@ -28,7 +29,10 @@ export interface DayMember {
 
 export interface DayPayout {
   playerId: string;
+  /** All of the day's coin, the pitch's share included. */
   coin: number;
+  /** The mahalle sahası's share of `coin` (saha.ts). */
+  saha: number;
   xp: number;
   respect: number;
 }
@@ -103,9 +107,11 @@ export function halfScore(fillSeed: string, contributions: DayContribution[], co
 
 /** Bonus, XP and respect for everyone who played, given the day's result. */
 export function dayPayouts(
-  ranked: DayContribution[], result: 'W' | 'D' | 'L', members: DayMember[], config: EconomyConfig,
+  ranked: DayContribution[], result: 'W' | 'D' | 'L', members: DayMember[], config: EconomyConfig, sahaLevel = 1,
 ): { motm: string | null; turnout: boolean; payouts: DayPayout[] } {
   const cfg = config.mahalle;
+  // Everyone who played gets the pitch's share, whatever the result.
+  const saha = sahaIncome(sahaLevel, config.saha);
   const motm = ranked[0]?.playerId ?? null;
   const played = new Set(ranked.map((c) => c.playerId));
   const real = members.filter((m) => m.real);
@@ -113,7 +119,7 @@ export function dayPayouts(
   const turnout = real.length > 0 && realPlayed * 100 >= real.length * cfg.turnoutPct;
 
   const payouts = ranked.map((c): DayPayout => {
-    let coin = result === 'W' ? cfg.winBonusCoin : result === 'D' ? cfg.drawBonusCoin : 0;
+    let coin = (result === 'W' ? cfg.winBonusCoin : result === 'D' ? cfg.drawBonusCoin : 0) + saha;
     if (turnout) coin += cfg.turnoutBonusCoin;
     let xp = result === 'W' ? cfg.winXp : 0;
     let respect = c.rating >= 70 ? cfg.respectRatingHigh : c.rating >= 60 ? cfg.respectRatingMid : cfg.respectRatingLow;
@@ -122,7 +128,7 @@ export function dayPayouts(
       xp += cfg.motmXp;
       respect += cfg.respectMotm;
     }
-    return { playerId: c.playerId, coin, xp, respect };
+    return { playerId: c.playerId, coin, saha, xp, respect };
   });
   return { motm, turnout, payouts };
 }
@@ -136,12 +142,12 @@ export const resultOf = (us: number, them: number): 'W' | 'D' | 'L' => (us > the
  * Mahalleler in the week's Mahalle Ligi settle with settleLigMatch instead.
  */
 export function settleMahalleDay(
-  input: { mahalleId: string; day: string; contributions: DayContribution[]; members: DayMember[] },
+  input: { mahalleId: string; day: string; contributions: DayContribution[]; members: DayMember[]; sahaLevel?: number | undefined },
   config: EconomyConfig,
 ): DaySettlement {
   const half = halfScore(`${input.mahalleId}:${input.day}:fill`, input.contributions, config);
   const result = resultOf(half.ours, half.theirs);
-  const { motm, turnout, payouts } = dayPayouts(half.ranked, result, input.members, config);
+  const { motm, turnout, payouts } = dayPayouts(half.ranked, result, input.members, config, input.sahaLevel);
   return {
     ourGoals: half.ours, theirGoals: half.theirs, result, counted: half.counted.map((c) => c.playerId),
     fills: half.fills, motm, turnout, payouts,
