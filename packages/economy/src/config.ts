@@ -323,7 +323,7 @@ export const DEFAULT_CONFIG: EconomyConfig = {
   // GDD v3.1 mahalle block. The fill weights are tuned so a mahalle of NPCs only wins about 60% of days.
   mahalle: {
     minMembers: 2,
-    maxMembers: 12,
+    maxMembers: 11,
     slots: 7,
     winBonusCoin: 40,
     drawBonusCoin: 15,

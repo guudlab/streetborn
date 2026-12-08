@@ -45,13 +45,13 @@ do $$ begin
   begin perform create_mahalle('00000000-0000-0000-0000-000000000101', 'Baska', 'shield', 'lime', false); raise exception 'should have failed';
   exception when raise_exception then if sqlerrm <> 'already_member' then raise; end if; end;
 end $$;
-select join_mahalle(('00000000-0000-0000-0000-0000000001' || lpad(g::text, 2, '0'))::uuid, lower(:'mcode'), null) from generate_series(2, 12) g;
+select join_mahalle(('00000000-0000-0000-0000-0000000001' || lpad(g::text, 2, '0'))::uuid, lower(:'mcode'), null) from generate_series(2, 11) g;
 do $$ begin
-  begin perform join_mahalle('00000000-0000-0000-0000-000000000113', null, (select id from mahalle)); raise exception 'should have failed';
+  begin perform join_mahalle('00000000-0000-0000-0000-000000000112', null, (select id from mahalle)); raise exception 'should have failed';
   exception when raise_exception then if sqlerrm <> 'full' then raise; end if; end;
   begin perform join_mahalle('00000000-0000-0000-0000-000000000113', 'AAAAAA', null); raise exception 'should have failed';
   exception when raise_exception then if sqlerrm <> 'not_found' then raise; end if; end;
-  if (select count(*) from mahalle_uye) <> 12 then raise exception 'mahalle should hold 12'; end if;
+  if (select count(*) from mahalle_uye) <> 11 then raise exception 'mahalle should hold 11'; end if;
   raise notice 'mahalle capacity: ok';
 end $$;
 select leave_mahalle('00000000-0000-0000-0000-000000000101');
@@ -59,6 +59,8 @@ do $$ begin
   if (select captain_id from mahalle) <> '00000000-0000-0000-0000-000000000102' then raise exception 'captain not handed over'; end if;
   raise notice 'mahalle captain handover: ok';
 end $$;
+-- Leaving frees a slot: the twelfth player who was turned away can now join.
+select join_mahalle('00000000-0000-0000-0000-000000000112', lower(:'mcode'), null);
 reset role;
 set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000105';
 do $$ begin

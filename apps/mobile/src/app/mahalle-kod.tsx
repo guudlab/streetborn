@@ -1,3 +1,4 @@
+import { DEFAULT_CONFIG } from '@streetborn/economy';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { Pressable, TextInput, View } from 'react-native';
 
@@ -9,6 +10,8 @@ import { Cta, T } from '../ui/kit.tsx';
 import { mahalleError, Shell } from '../ui/mahalle.tsx';
 import { Amount, Ico } from '../ui/sade.tsx';
 import { t } from '../i18n/index.ts';
+
+const MAX_UYE = DEFAULT_CONFIG.mahalle.maxMembers;
 
 const LEN = 6;
 // Invite codes skip 0, O, 1 and I.
@@ -64,7 +67,7 @@ export default function MahalleKod() {
           <View style={{ flex: 1, gap: 4 }}>
             <T w={600} size={19} numberOfLines={1}>{preview.name}</T>
             <View style={{ flexDirection: 'row', gap: 12 }}>
-              <Amount icon="oyuncu" size={20} textSize={14} color={colors.g200}>{preview.memberCount} / 12</Amount>
+              <Amount icon="oyuncu" size={20} textSize={14} color={colors.g200}>{preview.memberCount} / {MAX_UYE}</Amount>
               {preview.captainNick && <T w={600} size={14} color={colors.g200} numberOfLines={1} style={{ flexShrink: 1 }}>★ {preview.captainNick}</T>}
             </View>
           </View>

@@ -1,4 +1,4 @@
-import { checkName } from '@streetborn/economy';
+import { checkName, DEFAULT_CONFIG } from '@streetborn/economy';
 import { useState } from 'react';
 import { TextInput, View } from 'react-native';
 
@@ -11,6 +11,8 @@ import { mahalleError, Shell } from '../ui/mahalle.tsx';
 import { Amount, Ico, Tile } from '../ui/sade.tsx';
 import { t, type Key } from '../i18n/index.ts';
 import { PressableScale } from '../ui/motion.tsx';
+
+const MAX_UYE = DEFAULT_CONFIG.mahalle.maxMembers;
 
 const MAX = 18;
 
@@ -42,7 +44,7 @@ export default function MahalleKur() {
       <View style={{ alignItems: 'center', gap: 8 }}>
         <Emblem shape={emblem} color={color} name={name} size={104} />
         <T w={600} size={22} numberOfLines={1}>{name.trim() || t('mahalle.create.namePlaceholder')}</T>
-        <Amount icon="oyuncu" size={20} color={colors.g200} textSize={13}>1 / 12</Amount>
+        <Amount icon="oyuncu" size={20} color={colors.g200} textSize={13}>1 / {MAX_UYE}</Amount>
       </View>
 
       <View style={{ gap: 8 }}>
