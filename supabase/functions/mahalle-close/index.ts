@@ -19,9 +19,9 @@ import {
   type LigSide,
   type LigSideSettlement,
 } from '../../../packages/economy/src/index.ts';
-import { handle, HttpError, json } from '../_shared/http.ts';
+import { handle, json } from '../_shared/http.ts';
 import { settleMeydanlar } from '../_shared/meydan.ts';
-import { admin, loadEconomyConfig } from '../_shared/supabase.ts';
+import { admin, loadEconomyConfig, requireServiceKey } from '../_shared/supabase.ts';
 
 interface Row {
   mahalle_id: string;
@@ -38,8 +38,7 @@ interface Row {
 
 Deno.serve(handle(async (req) => {
   // Only the schedule (service role key) may call this.
-  const token = req.headers.get('Authorization')?.replace(/^Bearer\s+/i, '');
-  if (!token || token !== Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')) throw new HttpError(401, 'unauthorized');
+  await requireServiceKey(req);
 
   // Test mode (dev-tools): `{ mahalle }` closes only that mahalle's open day, ended or not,
   // and skips the league. The schedule sends no body.
