@@ -254,10 +254,21 @@ function Momentum({ value, codes }: { value: number; codes?: [string, string] })
   );
 }
 
-/** Formation on a 0..1 pitch, we attack to the right. Index 3 is the player. */
-const US = [[0.08, 0.5], [0.28, 0.28], [0.28, 0.72], [0.55, 0.5], [0.5, 0.22], [0.5, 0.78]] as const;
+/**
+ * 11 a side in a 4-3-3 on a 0..1 pitch, we attack to the right: keeper, four
+ * defenders, three midfielders, then the front three. The player is the centre
+ * forward; the wide forwards are the teammates a decision moment can light up.
+ * The rivals mirror it, so the two front lines stand either side of halfway.
+ */
+const US = [
+  [0.05, 0.5],
+  [0.17, 0.16], [0.17, 0.39], [0.17, 0.61], [0.17, 0.84],
+  [0.31, 0.25], [0.31, 0.5], [0.31, 0.75],
+  [0.44, 0.18], [0.46, 0.5], [0.44, 0.82],
+] as const;
 const THEM = US.map(([x, y]) => [1 - x, y] as const);
-export const ME = 3;
+export const ME = 9;
+const MATE = { top: 8, bottom: 10 } as const;
 
 /** The small top-down pitch. Players lean toward the ball; Reduce Motion moves them without gliding. */
 export function Radar({ ball, owner = null, reduce, duration, highlight, height = 168 }: {
@@ -307,12 +318,14 @@ export function Radar({ ball, owner = null, reduce, duration, highlight, height 
       {highlight?.lane && <View style={{ position: 'absolute', left: pad + 0.6 * iw, right: pad, top: '50%', height: 18, marginTop: -9, borderRadius: 9, backgroundColor: 'rgba(207,253,92,.12)' }} />}
       {w > 0 && THEM.map(([x, y], i) => {
         // Decision moments: defenders close down the free teammate or the path to goal.
-        const yy = highlight ? (highlight.lane ? (i % 2 ? 0.2 : 0.8) : y) : y;
-        return dot(x, yy, 9, '#6A7894', false, `t${i}`, owner === 'us');
+        // An open path to goal moves the rival outfielders in the middle out wide; the keeper stays.
+        const yy = highlight?.lane && i > 0 && Math.abs(y - 0.5) < 0.2
+          ? (y < 0.5 || (y === 0.5 && i % 2) ? 0.34 : 0.66) : y;
+        return dot(x, yy, 8, '#6A7894', false, `t${i}`, owner === 'us');
       })}
       {w > 0 && US.map(([x, y], i) => {
-        const free = highlight?.mate && ((highlight.mate === 'top' && i === 4) || (highlight.mate === 'bottom' && i === 5));
-        return dot(x, y, i === ME ? 14 : free ? 12 : 9, i === ME || free ? colors.l600 : colors.l700, i === ME || !!free, `u${i}`, owner === 'them' && i !== ME);
+        const free = !!highlight?.mate && i === MATE[highlight.mate];
+        return dot(x, y, i === ME ? 14 : free ? 12 : 8, i === ME || free ? colors.l600 : colors.l700, i === ME || !!free, `u${i}`, owner === 'them' && i !== ME);
       })}
       {w > 0 && (
         <Animated.View
