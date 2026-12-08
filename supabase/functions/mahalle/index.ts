@@ -14,6 +14,7 @@ import {
   konumKaydir,
   kutuGecerli,
   levelForXp,
+  sahaCheers,
   yerGecerli,
   type HaritaScope,
 } from '../../../packages/economy/src/index.ts';
@@ -31,6 +32,7 @@ const SQL_ERRORS: Record<string, number> = {
   already_member: 409, not_found: 404, full: 409, not_open: 403,
   not_member: 403, not_played: 409, self: 400, too_many: 429, already_cheered: 409, blocked: 403,
   not_captain: 403, too_soon: 409, no_place: 409, busy: 409, recent: 409,
+  not_real: 403, building: 409, max: 409, daily_max: 429, no_coin: 409,
 };
 
 interface HaritaRead {
@@ -111,14 +113,40 @@ Deno.serve(handle(async (req) => {
       const { data: rows, error: xpError } = await admin.from('players').select('id, xp').in('id', [playerId, to]);
       if (xpError) throw xpError;
       const xp = (id: string) => Number(rows?.find((r) => r.id === id)?.xp ?? 0);
+      // A lit pitch (mahalle sahası) gives each member one more cheer a day.
+      const { data: saha, error: sahaError } = await admin.rpc('saha_acik_of', { p_player: playerId });
+      if (sahaError) throw sahaError;
       fail((await admin.rpc('give_cheer', {
-        p_from: playerId, p_to: to, p_phrase: phrase, p_per_day: m.cheersPerDay, p_received_max: m.cheersReceivedMax,
+        p_from: playerId, p_to: to, p_phrase: phrase, p_per_day: sahaCheers(Number(saha ?? 1), m.cheersPerDay, config.saha), p_received_max: m.cheersReceivedMax,
         p_xp_giver: m.cheerXpGiver, p_xp_receiver: m.cheerXpReceiver,
         p_level_giver: levelForXp(xp(playerId) + m.cheerXpGiver, config),
         p_level_receiver: levelForXp(xp(to) + m.cheerXpReceiver, config),
         p_respect: m.respectCheer,
       })).error);
       return json({ ok: true });
+    }
+    case 'saha': {
+      // The mahalle's pitch, with the config the app draws it from (prices, income, chips).
+      const config = await loadEconomyConfig();
+      const { data, error } = await admin.rpc('saha_durum', { p_player: playerId });
+      if (error) throw error;
+      if (!data) throw new HttpError(403, 'not_member');
+      return json({ ok: true, saha: data, config: config.saha, cheersPerDay: config.mahalle.cheersPerDay });
+    }
+    case 'saha-koy': {
+      // Coin into the kasa. The app sends which chip, never an amount; `req` makes a retry pay once.
+      const chip = body.chip;
+      const req = typeof body.req === 'string' && UUID.test(body.req) ? body.req : crypto.randomUUID();
+      const config = await loadEconomyConfig();
+      const amount = Number.isInteger(chip) ? config.saha.chips[chip as number] : undefined;
+      if (!amount) throw new HttpError(400, 'bad_chip');
+      const { data, error } = await admin.rpc('saha_koy', {
+        p_player: playerId, p_req: req, p_amount: amount, p_costs: config.saha.costs, p_daily_max: config.saha.dailyMax,
+        p_min_age_hours: config.mahalle.realMemberMinAgeHours, p_min_matches: config.mahalle.realMemberMinMatches,
+        p_build_hours: config.saha.buildHours,
+      });
+      fail(error);
+      return json({ ok: true, ...(data as Record<string, unknown>) });
     }
     case 'report': {
       const to = typeof body.to === 'string' ? body.to : '';

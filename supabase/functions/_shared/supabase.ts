@@ -33,6 +33,7 @@ export async function loadEconomyConfig(): Promise<EconomyConfig> {
     shop: { ...DEFAULT_CONFIG.shop, ...(live.shop ?? {}) },
     lifestyle: { ...DEFAULT_CONFIG.lifestyle, ...(live.lifestyle ?? {}) },
     kariyer: { ...DEFAULT_CONFIG.kariyer, ...(live.kariyer ?? {}) },
+    saha: { ...DEFAULT_CONFIG.saha, ...(live.saha ?? {}) },
   };
 }
 

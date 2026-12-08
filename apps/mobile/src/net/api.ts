@@ -281,6 +281,23 @@ export async function loadYerSayim(il?: number): Promise<Record<string, number>>
 
 export const cheerMate = (to: string, phrase: number) => call<{ ok: true }>('mahalle', { action: 'cheer', to, phrase });
 
+/* ---------- Mahalle sahası (shared pitch) ---------- */
+
+export interface SahaConfigView { costs: number[]; income: number[]; chips: number[]; dailyMax: number; buildHours: number; cheerFrom: number; cheerBonus: number }
+export interface SahaDurum {
+  /** Level last reached (may still be building), the level open now, and when the new one opens (ISO). */
+  seviye: number; acik: number; acilis: string | null;
+  kasa: number;
+  /** Coin the caller put in today. */
+  bugun: number;
+  /** This week's bricks by current member, most first. */
+  tuglalar: { player: string; nick: string | null; amount: number }[];
+}
+export const loadSaha = () => call<{ ok: true; saha: SahaDurum; config: SahaConfigView; cheersPerDay: number }>('mahalle', { action: 'saha' });
+/** Puts the coin of chip `chip` into the kasa; `req` makes a retry pay once. */
+export const sahaKoy = (chip: number, req: string) =>
+  call<{ ok: true; amount: number; balance: number; kasa: number; seviye: number; acilis: string | null; bugun: number }>('mahalle', { action: 'saha-koy', chip, req });
+
 export type ReportReason = 'abuse' | 'harassment' | 'spam' | 'other';
 export const reportPlayer = (to: string, reason: ReportReason) => call<{ ok: true }>('mahalle', { action: 'report', to, reason });
 export const blockPlayer = (to: string) => call<{ ok: true }>('mahalle', { action: 'block', to });

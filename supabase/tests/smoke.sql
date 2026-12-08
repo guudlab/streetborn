@@ -1208,3 +1208,78 @@ do $$ begin
   raise notice 'club squad without contract: ok';
 end $$;
 reset role;
+
+-- Mahalle sahası: real members fill the kasa with coin, capped per day and at the price; a full
+-- kasa builds the next level, which opens after the building time; retries pay once.
+insert into auth.users select ('00000000-0000-0000-0000-0000000006' || lpad(g::text, 2, '0'))::uuid from generate_series(1, 3) g;
+set role service_role;
+do $$
+declare
+  a constant uuid := '00000000-0000-0000-0000-000000000601';
+  b constant uuid := '00000000-0000-0000-0000-000000000602';
+  c constant uuid := '00000000-0000-0000-0000-000000000603';
+  costs constant integer[] := array[1000, 3000];
+  r1 constant uuid := gen_random_uuid();
+  m uuid;
+  r jsonb;
+begin
+  select id into m from create_mahalle(a, 'Sahali', 'shield', 'lime', false);
+  perform join_mahalle(b, (select code from mahalle where id = m), null);
+  if (select saha_seviye from mahalle where id = m) <> 1 or saha_acik_of(a) <> 1 or saha_acik_of(c) <> 1 then raise exception 'saha start wrong'; end if;
+  begin perform saha_koy(c, gen_random_uuid(), 100, costs, 800, 24, 3, 24); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_member' then raise; end if; end;
+  -- New members cannot pour their start coin in.
+  begin perform saha_koy(a, gen_random_uuid(), 100, costs, 800, 24, 3, 24); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_real' then raise; end if; end;
+  update mahalle_uye set joined_at = now() - interval '2 days' where mahalle_id = m;
+  insert into matches (player_id, seed, chances, opponent_goalkeeping, expires_at, status, finished_at)
+    select p, 1, 3, 40, now(), 'finished', now() from unnest(array[a, b]) p, generate_series(1, 3);
+  perform grant_currency(a, 'coin', 5000, 'test', 'x', 'test:saha-a');
+  perform grant_currency(b, 'coin', 5000 - (select coin from wallets where player_id = b), 'test', 'x', 'test:saha-b');
+
+  r := saha_koy(a, r1, 500, costs, 800, 24, 3, 24);
+  if (r->>'amount')::int <> 500 or (r->>'kasa')::int <> 500 or (r->>'bugun')::int <> 500 then raise exception 'saha first wrong: %', r; end if;
+  r := saha_koy(a, r1, 500, costs, 800, 24, 3, 24);
+  if (r->>'amount')::int <> 500 or (select saha_kasa from mahalle where id = m) <> 500
+     or (select count(*) from saha_katki where player_id = a) <> 1 then raise exception 'saha retry paid twice: %', r; end if;
+  -- The daily cap trims the chip, then refuses.
+  r := saha_koy(a, gen_random_uuid(), 500, costs, 800, 24, 3, 24);
+  if (r->>'amount')::int <> 300 then raise exception 'saha daily trim wrong: %', r; end if;
+  begin perform saha_koy(a, gen_random_uuid(), 100, costs, 800, 24, 3, 24); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'daily_max' then raise; end if; end;
+  -- The price trims the chip; a full kasa starts building the next level.
+  r := saha_koy(b, gen_random_uuid(), 500, costs, 800, 24, 3, 24);
+  if (r->>'amount')::int <> 200 or (r->>'seviye')::int <> 2 or (r->>'kasa')::int <> 0 then raise exception 'saha level up wrong: %', r; end if;
+  if saha_acik_of(a) <> 1 then raise exception 'saha opened before building ended'; end if;
+  begin perform saha_koy(b, gen_random_uuid(), 100, costs, 800, 24, 3, 24); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'building' then raise; end if; end;
+  update mahalle set saha_acilis = now() - interval '1 minute' where id = m;
+  if saha_acik_of(b) <> 2 then raise exception 'saha did not open'; end if;
+  if (select sum(-delta) from ledger where reason = 'saha' and ref_id = m::text) <> 1000 then raise exception 'saha ledger wrong'; end if;
+  if (select sum(-delta) from ledger where reason = 'saha' and player_id = a) <> 800
+     or (select coin from wallets where player_id = b) <> 4800 then raise exception 'saha wallets wrong'; end if;
+  -- Coin it lacks is refused; the top level takes nothing more.
+  update wallets set coin = 10 where player_id = b;
+  begin perform saha_koy(b, gen_random_uuid(), 100, costs, 800, 24, 3, 24); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'no_coin' then raise; end if; end;
+  update mahalle set saha_seviye = 3, saha_acilis = null where id = m;
+  begin perform saha_koy(a, gen_random_uuid(), 100, costs, 800, 24, 3, 24); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'max' then raise; end if; end;
+
+  r := saha_durum(a);
+  if (r->>'acik')::int <> 3 or (r->>'bugun')::int <> 800 or jsonb_array_length(r->'tuglalar') <> 2
+     or r->'tuglalar'->0->>'player' <> a::text or (r->'tuglalar'->0->>'amount')::int <> 800 then raise exception 'saha durum wrong: %', r; end if;
+  if saha_durum(c) is not null then raise exception 'saha durum without a mahalle'; end if;
+  raise notice 'mahalle sahasi: ok';
+end $$;
+reset role;
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000601';
+do $$ begin
+  if (select count(*) from saha_katki) <> 0 then raise exception 'RLS leak: saha_katki readable'; end if;
+  begin perform saha_koy('00000000-0000-0000-0000-000000000601', gen_random_uuid(), 1, array[1], 1, 0, 0, 0); raise exception 'should have failed';
+  exception when insufficient_privilege then null; end;
+  begin perform saha_durum('00000000-0000-0000-0000-000000000602'); raise exception 'should have failed';
+  exception when insufficient_privilege then null; end;
+  raise notice 'mahalle sahasi rls: ok';
+end $$;
+reset role;

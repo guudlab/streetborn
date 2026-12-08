@@ -124,6 +124,8 @@ export interface LigSide {
   key: string;
   contributions: DayContribution[];
   members: DayMember[];
+  /** The side's mahalle sahası level (pays its members; never the score). */
+  sahaLevel?: number | undefined;
 }
 
 export interface LigSideSettlement extends DaySettlement {
@@ -148,9 +150,9 @@ export function settleLigMatch(input: { day: string; home: LigSide; away: LigSid
   const a = halfScore(`${input.away.key}:${input.day}:lig`, input.away.contributions, config);
   const homeGoals = h.ours + a.theirs;
   const awayGoals = a.ours + h.theirs;
-  const side = (own: typeof h, other: typeof h, us: number, them: number, members: DayMember[]): LigSideSettlement => {
+  const side = (own: typeof h, other: typeof h, us: number, them: number, s: LigSide): LigSideSettlement => {
     const result = resultOf(us, them);
-    const { motm, turnout, payouts } = dayPayouts(own.ranked, result, members, config);
+    const { motm, turnout, payouts } = dayPayouts(own.ranked, result, s.members, config, s.sahaLevel);
     return {
       ourGoals: us, theirGoals: them, result, counted: own.counted.map((c) => c.playerId), fills: own.fills,
       motm, turnout, payouts, halves: { ours: [own.ours, own.theirs], theirs: [other.theirs, other.ours] },
@@ -159,8 +161,8 @@ export function settleLigMatch(input: { day: string; home: LigSide; away: LigSid
   return {
     homeGoals,
     awayGoals,
-    home: side(h, a, homeGoals, awayGoals, input.home.members),
-    away: side(a, h, awayGoals, homeGoals, input.away.members),
+    home: side(h, a, homeGoals, awayGoals, input.home),
+    away: side(a, h, awayGoals, homeGoals, input.away),
   };
 }
 
