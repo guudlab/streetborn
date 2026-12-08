@@ -1,4 +1,5 @@
 import type { DrillName } from './drills.ts';
+import type { SahaConfig } from './saha.ts';
 import type { YolConfig } from './yol.ts';
 
 /**
@@ -281,6 +282,8 @@ export interface EconomyConfig {
   shop: ShopConfig;
   lifestyle: LifestyleConfig;
   kariyer: KariyerConfig;
+  /** The mahalle's shared pitch (saha.ts). */
+  saha: SahaConfig;
 
   matchChances: number;
   ticketTtlSeconds: number;
@@ -500,6 +503,18 @@ export const DEFAULT_CONFIG: EconomyConfig = {
     phoneCoinS: 50,
     phoneCoinM: 100,
     phoneCoinL: 200,
+  },
+
+  // Mahalle sahası (Kaan 2026-12-08, option A). Prices and income are guesses: a mahalle of 6
+  // whose members put in ~75 coin a day reaches the top in ~4 months, one of 11 in ~2.
+  saha: {
+    costs: [3000, 8000, 16000, 30000],
+    income: [0, 15, 30, 45, 60],
+    chips: [100, 500, 1000],
+    dailyMax: 1000,
+    buildHours: 24,
+    cheerFrom: 3,
+    cheerBonus: 1,
   },
 
   matchChances: 3,
