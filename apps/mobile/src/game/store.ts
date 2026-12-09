@@ -157,6 +157,8 @@ interface GameState {
   kariyerNews: { settled: Kariyer['settled']; unlocked: Kariyer['unlocked'] } | null;
   /** Invite code from a link, kept until the player joins or picks another mahalle. */
   pendingInvite: string | null;
+  /** The mahalle the player was in is gone without them leaving: the captain removed them. */
+  mahalleRemoved: boolean;
   stats: Stats; drillProgress: Stats; trainFree: number;
   /** Trained the three days before: today has one more free drill (online). */
   trainStreak: boolean;
@@ -433,6 +435,7 @@ export const useGame = create<GameState>()((set, get) => ({
   kariyerNews: null,
   seasonSummary: null,
   pendingInvite: null,
+  mahalleRemoved: false,
   club: t('club.home'),
   level: 7,
   xp: 3100,
@@ -529,8 +532,9 @@ export const useGame = create<GameState>()((set, get) => ({
   async refreshMahalle() {
     if (get().mode === 'local') { set({ mahalleReady: true }); return; }
     try {
+      const before = get().mahalle;
       const m = await loadMahalle();
-      set({ mahalle: m, mahalleReady: true });
+      set({ mahalle: m, mahalleReady: true, mahalleRemoved: m ? false : before !== null || get().mahalleRemoved });
       if (m) void loadBlocked().then(blocked => set({ blocked }), () => {});
       const playerId = await storedPlayerId().catch(() => null);
       if (m && playerId) void AsyncStorage.setItem(MAHALLE_KEY, JSON.stringify({ playerId, mahalle: m })).catch(() => {});
@@ -671,7 +675,7 @@ export const useGame = create<GameState>()((set, get) => ({
     set({
       auth: 'none', mode: 'online', offlineReason: null, name: 'Efe Yılmaz', character: null, tutorial: false,
       mahalle: null, mahalleReady: false, mahalleToday: null, meydanlar: null, blocked: [], career: null, kariyer: null, careerTried: false, kariyerTried: false, account: null,
-      careerNews: null, kariyerNews: null, seasonSummary: null, pendingInvite: null, club: t('club.home'), level: 1, xp: 0, coins: 0, gems: 0,
+      careerNews: null, kariyerNews: null, seasonSummary: null, pendingInvite: null, mahalleRemoved: false, club: t('club.home'), level: 1, xp: 0, coins: 0, gems: 0,
       stats: { sut: 40, pas: 40, hiz: 40, fizik: 40 }, drillProgress: { sut: 0, pas: 0, hiz: 0, fizik: 0 }, form: [],
       drillStars: {}, drillRecords: {}, boots: null, drill: null, trainStreak: false, yol: null, rekorlar: null,
       owned: [], catalog: [], halisahaDays: 0, match: null, post: null,

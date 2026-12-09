@@ -33,6 +33,7 @@ const SQL_ERRORS: Record<string, number> = {
   not_member: 403, not_played: 409, self: 400, too_many: 429, already_cheered: 409, blocked: 403,
   not_captain: 403, too_soon: 409, no_place: 409, busy: 409, recent: 409,
   not_real: 403, building: 409, max: 409, daily_max: 429, no_coin: 409,
+  banned: 403, wait: 429,
 };
 
 interface HaritaRead {
@@ -88,10 +89,11 @@ Deno.serve(handle(async (req) => {
     case 'join': {
       const code = typeof body.code === 'string' ? body.code.trim() : '';
       const id = typeof body.id === 'string' ? body.id : '';
+      const hop = (await loadEconomyConfig()).mahalle.acikBekleSaat;
       if (CODE.test(code)) {
-        fail((await admin.rpc('join_mahalle', { p_player: playerId, p_code: code, p_id: null })).error);
+        fail((await admin.rpc('join_mahalle', { p_player: playerId, p_code: code, p_id: null, p_hop_hours: hop })).error);
       } else if (UUID.test(id)) {
-        fail((await admin.rpc('join_mahalle', { p_player: playerId, p_code: null, p_id: id })).error);
+        fail((await admin.rpc('join_mahalle', { p_player: playerId, p_code: null, p_id: id, p_hop_hours: hop })).error);
       } else {
         throw new HttpError(400, 'bad_code');
       }
@@ -100,6 +102,43 @@ Deno.serve(handle(async (req) => {
     case 'leave': {
       fail((await admin.rpc('leave_mahalle', { p_player: playerId })).error);
       return json({ ok: true });
+    }
+    case 'cikar': {
+      // The captain or the yardımcı removes a member; the member cannot come back for a while.
+      const to = typeof body.to === 'string' ? body.to : '';
+      if (!UUID.test(to)) throw new HttpError(400, 'bad_id');
+      const m = (await loadEconomyConfig()).mahalle;
+      fail((await admin.rpc('mahalle_cikar', { p_by: playerId, p_player: to, p_ban_days: m.kickBanDays, p_yardimci_max: m.yardimciKickPerDay })).error);
+      return json({ ok: true });
+    }
+    case 'engel-kaldir': {
+      const to = typeof body.to === 'string' ? body.to : '';
+      if (!UUID.test(to)) throw new HttpError(400, 'bad_id');
+      fail((await admin.rpc('mahalle_engel_kaldir', { p_by: playerId, p_player: to })).error);
+      return json({ ok: true });
+    }
+    case 'yardimci': {
+      // The captain names the yardımcı; `to: null` takes the role back.
+      const to = body.to === null ? null : typeof body.to === 'string' && UUID.test(body.to) ? body.to : undefined;
+      if (to === undefined) throw new HttpError(400, 'bad_id');
+      fail((await admin.rpc('mahalle_yardimci', { p_by: playerId, p_player: to })).error);
+      return json({ ok: true });
+    }
+    case 'acik': {
+      if (typeof body.open !== 'boolean') throw new HttpError(400, 'bad_open');
+      fail((await admin.rpc('mahalle_acik_yap', { p_by: playerId, p_open: body.open })).error);
+      return json({ ok: true });
+    }
+    case 'acik-yakin': {
+      // A player looking for a mahalle: the open ones around the device's cell. The cell is
+      // rounded again here and only compared; nothing about it is stored.
+      const cell = typeof body.lat === 'number' && typeof body.lng === 'number' ? konumHucre(body.lat, body.lng) : null;
+      if (!cell) throw new HttpError(400, 'bad_location');
+      const { data, error } = await admin.rpc('acik_yakin', {
+        p_player: playerId, p_lat: cell.lat, p_lng: cell.lng, p_radius_km: (await loadEconomyConfig()).mahalle.acikYakinKm, p_limit: 20,
+      });
+      if (error) throw error;
+      return json({ list: data ?? [] });
     }
     case 'cheer': {
       // A preset phrase for a teammate who played today: XP for both, respect for the receiver, no coin.

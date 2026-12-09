@@ -68,6 +68,6 @@ export function mahalleError(e: unknown): string {
   const code = e instanceof ApiError ? e.code : '';
   const name = /^name_(too_short|too_long|bad_chars|blocked)$/.exec(code);
   if (name) return t(`name.err.${name[1]}` as Key);
-  const known = ['full', 'not_found', 'not_open', 'already_member'];
+  const known = ['full', 'not_found', 'not_open', 'already_member', 'banned', 'wait', 'not_captain', 'too_many'];
   return t(`mahalle.err.${known.includes(code) ? code : 'generic'}` as Key);
 }
