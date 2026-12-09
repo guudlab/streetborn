@@ -1,3 +1,4 @@
+import { DEFAULT_CONFIG } from '@streetborn/economy';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, View } from 'react-native';
@@ -13,6 +14,8 @@ import { Enter, Skeleton } from '../ui/motion.tsx';
 import { Amount, Tile } from '../ui/sade.tsx';
 import { EmptyState, ErrorState, SkeletonList } from '../ui/states.tsx';
 import { t } from '../i18n/index.ts';
+
+const MAX_UYE = DEFAULT_CONFIG.mahalle.maxMembers;
 
 export default function MahalleAcik() {
   const joinMahalle = useGame(s => s.joinMahalle);
@@ -58,7 +61,7 @@ export default function MahalleAcik() {
               <Emblem shape={m.emblem} color={m.color} name={m.name} size={48} />
               <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
                 <T w={600} size={17} numberOfLines={1}>{m.name}</T>
-                <Amount icon="oyuncu" size={18} textSize={13} color={colors.g200}>{m.memberCount} / 12</Amount>
+                <Amount icon="oyuncu" size={18} textSize={13} color={colors.g200}>{m.memberCount} / {MAX_UYE}</Amount>
               </View>
               {joining === m.id ? <ActivityIndicator color={colors.l600} /> : (
                 <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: colors.l600, alignItems: 'center', justifyContent: 'center' }}>

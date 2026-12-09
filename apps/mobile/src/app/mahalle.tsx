@@ -1,3 +1,4 @@
+import { DEFAULT_CONFIG } from '@streetborn/economy';
 import { router } from 'expo-router';
 import { useCallback, useEffect } from 'react';
 import { Platform, Share, View } from 'react-native';
@@ -17,6 +18,8 @@ import { TodayCard } from '../ui/mahalle-mac.tsx';
 import { closeSheet, openSheet, SheetText, toast } from '../ui/overlay.tsx';
 import { t } from '../i18n/index.ts';
 import { PressableScale } from '../ui/motion.tsx';
+
+const MAX_UYE = DEFAULT_CONFIG.mahalle.maxMembers;
 
 // The player's mahalle: today's match, the shared pitch, the map of the mahalleler around, the Mahalle Ligi group, squad, invite code and link, leave.
 
@@ -83,7 +86,7 @@ export default function Mahalle() {
 
       <View style={{ gap: 8 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Amount icon="oyuncu" size={24}>{members.length} / 12</Amount>
+          <Amount icon="oyuncu" size={24}>{members.length} / {MAX_UYE}</Amount>
           <Icon name={mahalle.isOpen ? 'city' : 'lock'} size={18} color={colors.g300} />
         </View>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>

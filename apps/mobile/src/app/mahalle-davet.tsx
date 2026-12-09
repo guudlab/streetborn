@@ -1,3 +1,4 @@
+import { DEFAULT_CONFIG } from '@streetborn/economy';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
@@ -13,6 +14,8 @@ import { Amount, Bubble } from '../ui/sade.tsx';
 import { EmptyState, ErrorState } from '../ui/states.tsx';
 import { SetupBar } from '../ui/setup.tsx';
 import { t } from '../i18n/index.ts';
+
+const MAX_UYE = DEFAULT_CONFIG.mahalle.maxMembers;
 
 // Shown when the player opened an invite link: who invited, how many are in, one button.
 
@@ -49,7 +52,7 @@ export default function MahalleDavet() {
   }
 
   const info = preview && preview !== 'error' ? preview : null;
-  const free = info ? Math.max(0, 12 - info.memberCount) : 0;
+  const free = info ? Math.max(0, MAX_UYE - info.memberCount) : 0;
   const usable = !!info && free > 0;
 
   return (
