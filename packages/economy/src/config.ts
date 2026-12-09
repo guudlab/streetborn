@@ -51,6 +51,14 @@ export interface MahalleConfig {
   meydanRematchDays: number;
   /** Respect for each member of the winning side who played. A challenge never pays coin. */
   meydanRespectWin: number;
+  /** Days a removed member cannot join that mahalle again (the captain can lift it). */
+  kickBanDays: number;
+  /** Removals a yardımcı (vice captain) may make in 24 hours; the captain has no limit. */
+  yardimciKickPerDay: number;
+  /** Hours somebody who left or was removed waits before joining an open mahalle from the list. */
+  acikBekleSaat: number;
+  /** "Açık mahalle bul" with the location: open mahalleler within this many kilometres. */
+  acikYakinKm: number;
 }
 
 /** One amateur league level (GDD v3.1 section 7). Multipliers are x100 so the math stays integer. */
@@ -356,6 +364,10 @@ export const DEFAULT_CONFIG: EconomyConfig = {
     meydanHours: 24,
     meydanRematchDays: 7,
     meydanRespectWin: 2,
+    kickBanDays: 30,
+    yardimciKickPerDay: 3,
+    acikBekleSaat: 24,
+    acikYakinKm: 30,
   },
 
   // GDD v3.1 offer and league blocks.

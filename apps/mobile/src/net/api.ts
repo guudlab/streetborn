@@ -136,11 +136,19 @@ export interface MahalleInfo {
   il?: number | null; ilce?: string | null; haritaGizli?: boolean;
   /** The mahalle was placed with a location; where is never sent to the app. */
   konum?: boolean;
+  /** The vice captain, who may also remove members. */
+  yardimciId?: string | null;
+  /** Players removed and still barred; only the captain and the yardımcı get it. */
+  engelli?: { playerId: string; nick: string | null; until: string }[] | null;
 }
 export interface MahallePreview {
   id: string; name: string; emblem: MahalleEmblem; color: MahalleColor; memberCount: number; captainNick: string | null;
 }
-export interface OpenMahalle { id: string; name: string; emblem: MahalleEmblem; color: MahalleColor; memberCount: number }
+export interface OpenMahalle {
+  id: string; name: string; emblem: MahalleEmblem; color: MahalleColor; memberCount: number;
+  /** Only in the near list: whole kilometres from the player, and the district. */
+  km?: number; ilce?: string | null;
+}
 
 /** The caller's own mahalle, or null when they have none. */
 export async function loadMahalle(): Promise<MahalleInfo | null> {
@@ -172,6 +180,13 @@ export const createMahalle = (name: string, emblem: MahalleEmblem, color: Mahall
 export const joinMahalleByCode = (code: string) => call<{ ok: true }>('mahalle', { action: 'join', code });
 export const joinMahalleById = (id: string) => call<{ ok: true }>('mahalle', { action: 'join', id });
 export const leaveMahalle = () => call<{ ok: true }>('mahalle', { action: 'leave' });
+/** Open mahalleler around a location cell (about 1 km); the server only compares it. */
+export const listNearOpenMahalle = (lat: number, lng: number) =>
+  call<{ list: OpenMahalle[] }>('mahalle', { action: 'acik-yakin', lat, lng }).then(r => r.list);
+export const removeMember = (to: string) => call<{ ok: true }>('mahalle', { action: 'cikar', to });
+export const liftBan = (to: string) => call<{ ok: true }>('mahalle', { action: 'engel-kaldir', to });
+export const setYardimci = (to: string | null) => call<{ ok: true }>('mahalle', { action: 'yardimci', to });
+export const setMahalleOpen = (open: boolean) => call<{ ok: true }>('mahalle', { action: 'acik', open });
 export const saveProfile = (nick: string, character: Character) => call<{ ok: true }>('profile-set', { nick, character });
 
 export interface MahalleContribution {

@@ -1285,3 +1285,105 @@ do $$ begin
   raise notice 'mahalle sahasi rls: ok';
 end $$;
 reset role;
+
+-- Mahalle management: yardımcı, removing with a ban, the open-list wait, open/invite switch, near list.
+reset role;
+insert into auth.users select ('00000000-0000-0000-0000-0000000008' || lpad(g::text, 2, '0'))::uuid from generate_series(1, 6) g;
+insert into players (id, nick, level) select ('00000000-0000-0000-0000-0000000008' || lpad(g::text, 2, '0'))::uuid, 'Y' || g, 3 from generate_series(1, 6) g
+  on conflict do nothing;
+set role service_role;
+do $$
+declare
+  cap constant uuid := '00000000-0000-0000-0000-000000000801';
+  yar constant uuid := '00000000-0000-0000-0000-000000000802';
+  troll constant uuid := '00000000-0000-0000-0000-000000000803';
+  d constant uuid := '00000000-0000-0000-0000-000000000804';
+  e constant uuid := '00000000-0000-0000-0000-000000000805';
+  f constant uuid := '00000000-0000-0000-0000-000000000806';
+  m uuid; m2 uuid; c text; r jsonb;
+begin
+  select id, code into m, c from create_mahalle(cap, 'Yonetim', 'shield', 'lime', true);
+  perform join_mahalle(yar, null, m);
+  perform join_mahalle(troll, null, m);
+  perform join_mahalle(d, null, m);
+
+  -- Only the captain names the yardımcı, and only a member.
+  begin perform mahalle_yardimci(yar, d); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_captain' then raise; end if; end;
+  begin perform mahalle_yardimci(cap, e); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_found' then raise; end if; end;
+  perform mahalle_yardimci(cap, yar);
+  if (select yardimci_id from mahalle where id = m) <> yar then raise exception 'yardimci not set'; end if;
+
+  -- A plain member removes nobody; nobody removes the captain; the yardımcı removes the troll.
+  begin perform mahalle_cikar(d, troll, 30, 1); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_captain' then raise; end if; end;
+  begin perform mahalle_cikar(yar, cap, 30, 1); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_captain' then raise; end if; end;
+  perform mahalle_cikar(yar, troll, 30, 1);
+  if exists (select 1 from mahalle_uye where player_id = troll) then raise exception 'troll still a member'; end if;
+  -- The yardımcı's daily limit (1 here); the captain has none.
+  begin perform mahalle_cikar(yar, d, 30, 1); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'too_many' then raise; end if; end;
+
+  -- Banned: not by the list and not by code.
+  begin perform join_mahalle(troll, c, null); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'banned' then raise; end if; end;
+  -- Another open mahalle from the list has to wait; a code is fine.
+  select id into m2 from create_mahalle(e, 'Komsu', 'circle', 'blue', true);
+  begin perform join_mahalle(troll, null, m2, 24); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'wait' then raise; end if; end;
+  update players set mahalle_ayrildi_at = now() - interval '25 hours' where id = troll;
+  perform join_mahalle(troll, null, m2, 24);
+  perform leave_mahalle(troll);
+  -- The captain lifts the ban: the code works again.
+  perform mahalle_engel_kaldir(cap, troll);
+  perform join_mahalle(troll, c, null);
+
+  -- Invite only: the list no longer lets anyone in.
+  begin perform mahalle_acik_yap(yar, false); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_captain' then raise; end if; end;
+  perform mahalle_acik_yap(cap, false);
+  begin perform join_mahalle(f, null, m); raise exception 'should have failed';
+  exception when raise_exception then if sqlerrm <> 'not_open' then raise; end if; end;
+
+  -- The captain leaving hands the mahalle to the yardımcı.
+  perform leave_mahalle(cap);
+  if (select captain_id from mahalle where id = m) <> yar or (select yardimci_id from mahalle where id = m) is not null then
+    raise exception 'captain should pass to the yardimci';
+  end if;
+
+  -- Near list: open mahalleler with room and a location, nearest first, bans hide them.
+  update mahalle set il = 34, ilce = 'Kadıköy', lat = 40.99, lng = 29.03 where id = m2;
+  update mahalle set il = 34, ilce = 'Beşiktaş', lat = 41.04, lng = 29.00, is_open = true where id = m;
+  r := acik_yakin(f, 40.99, 29.02, 30, 10);
+  if jsonb_array_length(r) <> 2 or (r->0->>'id')::uuid <> m2 or (r->0->>'km')::int <> 1 then raise exception 'near list wrong: %', r; end if;
+end $$;
+do $$
+declare
+  f constant uuid := '00000000-0000-0000-0000-000000000806';
+  troll constant uuid := '00000000-0000-0000-0000-000000000803';
+  m uuid := (select id from mahalle where name = 'Yonetim');
+  m2 uuid := (select id from mahalle where name = 'Komsu');
+  r jsonb;
+begin
+  -- A ban hides the mahalle from that player's near list.
+  insert into mahalle_engel (mahalle_id, player_id, until) values (m, f, now() + interval '1 day');
+  r := acik_yakin(f, 40.99, 29.02, 30, 10);
+  if jsonb_array_length(r) <> 1 or (r->0->>'id')::uuid <> m2 then raise exception 'ban should hide: %', r; end if;
+  -- Far away: nothing.
+  if jsonb_array_length(acik_yakin(f, 39.9, 32.8, 30, 10)) <> 0 then raise exception 'far mahalle listed'; end if;
+  raise notice 'mahalle management: ok';
+end $$;
+reset role;
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-000000000802';
+do $$ begin
+  if (select count(*) from mahalle_engel) <> 0 then raise exception 'RLS leak: mahalle_engel readable'; end if;
+  if jsonb_array_length(mahalle_overview()->'engelli') <> 1 then raise exception 'captain should see the ban list'; end if;
+  begin perform mahalle_cikar('00000000-0000-0000-0000-000000000802', '00000000-0000-0000-0000-000000000803', 30, 3); raise exception 'should have failed';
+  exception when insufficient_privilege then null; end;
+  begin perform acik_yakin('00000000-0000-0000-0000-000000000802', 41, 29, 30, 10); raise exception 'should have failed';
+  exception when insufficient_privilege then null; end;
+  raise notice 'mahalle management rls: ok';
+end $$;
+reset role;
