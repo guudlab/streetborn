@@ -1,6 +1,6 @@
 import { checkName, DEFAULT_CONFIG } from '@streetborn/economy';
 import { useState } from 'react';
-import { TextInput, View } from 'react-native';
+import { Keyboard, TextInput, View } from 'react-native';
 
 import { useGame } from '../game/store.ts';
 import type { MahalleColor, MahalleEmblem } from '../net/api.ts';
@@ -51,7 +51,7 @@ export default function MahalleKur() {
         <View style={{ height: 56, borderRadius: 16, backgroundColor: colors.s2, borderWidth: 1.5, borderColor: error ? colors.bad : colors.l600, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, gap: 8 }}>
           <TextInput maxFontSizeMultiplier={MAX_FONT_SCALE}
             value={name} onChangeText={(s) => { setName(s.slice(0, MAX)); setError(null); }} maxLength={MAX}
-            autoCorrect={false} autoCapitalize="words" returnKeyType="done" onSubmitEditing={submit}
+            autoCorrect={false} autoCapitalize="words" returnKeyType="done" onSubmitEditing={() => Keyboard.dismiss()}
             placeholder={t('mahalle.create.namePlaceholder')} placeholderTextColor={colors.g400} selectionColor={colors.l600}
             accessibilityLabel={t('mahalle.create.name')}
             // outlineStyle hides the browser's focus box on web; the field already has a lime border.
