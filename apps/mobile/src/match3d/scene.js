@@ -40,10 +40,15 @@ const SHOT_SPOTS = [[0, 0], [-3.1, -1.2], [2.7, -0.8]];
 const FREEKICK_SPOTS = [[-2.2, -10.5], [2.4, -11]];
 // Swipe controls. K: how far the stroke carries from the ball; MIN / SIDE: the shortest stroke
 // (px) that is a shot / a pass or a slide; V0: the finger speed (px/s) that is the perfect
-// power, OCT: power units per doubling of that speed; LAST: ms of the stroke read as its
-// release speed; WINDOW: seconds the player has to draw a shot; RUN: metres our player runs
-// meanwhile; DOLLY: metres the camera closes in with him.
-const SWIPE = { K: 1.15, MIN: 26, SIDE: 28, V0: 1400, OCT: 260, LAST: 110, WINDOW: 3.2, RUN: 2.7, DOLLY: 0.9 };
+// power; LAST: ms of the stroke read as its release speed; WINDOW: seconds the player has to
+// draw a shot; RUN: metres our player runs meanwhile; DOLLY: metres the camera closes in with
+// him; LOW: the height (m) a short flick is struck at.
+const SWIPE = { K: 1.15, MIN: 26, SIDE: 28, V0: 1250, LAST: 110, WINDOW: 3.2, RUN: 2.7, DOLLY: 0.9, LOW: 0.3 };
+// Power from the finger's speed, in octaves round V0. The middle is wide and flat (a flick a
+// quarter faster or slower than V0 is still a perfect strike), the edges fall away faster: a
+// finger is not a stopwatch, and nobody can see their own speed.
+const swipePower = (v) => { const o = Math.log2(Math.max(v, 1) / SWIPE.V0), a = Math.abs(o);
+  return clamp(Math.round(750 + Math.sign(o) * (a <= 0.35 ? a * 170 : a <= 0.8 ? 60 + (a - 0.35) * 200 : 150 + (a - 0.8) * 300)), 80, 1000); };
 const SHOT_LANE = { center: [0, 0], right: [-3.1, -1.2], left: [2.7, -0.8] };
 const FREEKICK_LANE = { center: [0.3, -11.2], right: [-2.2, -10.5], left: [2.4, -11] };
 const PENALTY_SPOT = [0, 0.5];   // straight on, nobody but the keeper
@@ -74,7 +79,7 @@ function strideAt(k, out, t) {
   if (t < k.tA) return hermite(out, k.p0, k.m0, k.pA, k.mA, t / k.tA);
   return hermite(out, k.pA, k.mB, k.p1, V(), Math.min(1, (t - k.tA) / (k.T - k.tA)));
 }
-const timingGrade = (p) => (Math.abs(p - 0.75) <= 0.06 ? 'perfect' : Math.abs(p - 0.75) <= 0.15 ? 'good' : p > 0.9 ? 'over' : 'weak');
+const timingGrade = (p) => { const e = Math.abs(Math.round(p * 1000) - 750); return e <= 60 ? 'perfect' : e <= 150 ? 'good' : p > 0.75 ? 'over' : 'weak'; };
 
 /**
  * Where the engine's shot went (goal units: x −1000..1000 is post to post seen from the
@@ -489,8 +494,8 @@ export function createMatch(env) {
   const mates = mateMs.map((m, i) => {
     prep(m); m.visible = false; scene.add(m);
     const rig = mateRigs[i], r = (c, name) => retarget(c, R.streetSrc, rig, { name });
-    const a = new Actor(m, { idle: r(C.idle, 'idle'), kick: r(kickClip, 'kick'), cheer: r(C.cheer, 'cheer') });
-    return { m, a, rig, foot: boneAt(m, rig, a.A.kick.getClip(), KICK_CONTACT, 'RightToeBase'), feet: new FootLock(rig), ground: new GroundClamp(m) };
+    const a = new Actor(m, { idle: r(C.idle, 'idle'), kick: r(kickClip, 'kick'), cheer: r(C.cheer, 'cheer'), run: r(C.run, 'run') });
+    return { m, a, rig, run: runCycle(m, rig, a.A.run.getClip()), foot: boneAt(m, rig, a.A.kick.getClip(), KICK_CONTACT, 'RightToeBase'), feet: new FootLock(rig), ground: new GroundClamp(m) };
   });
 
   // rivals: the other mahalle's forward in a defense moment, the marker in a pass moment. A
@@ -603,6 +608,8 @@ export function createMatch(env) {
     const m = S.star || heroM, a = 0.5 + (time - S.celebrateAt) * 0.3 + (m === heroM ? shot.yaw : m.rotation.y);
     camTarget.pos.set(m.position.x + Math.sin(a) * 3.2, 1.45, m.position.z + Math.cos(a) * 3.2); camTarget.look.set(m.position.x, 1.15, m.position.z);
   }
+  /** How far back the camera has to be for `half` metres either side of its target to be in the picture. */
+  const fitDist = (half, min, max) => clamp(half / (Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect), min, max);
   function camTo(pos, look, k = 2.6) { camTarget.pos.copy(pos); camTarget.look.copy(look); camTarget.k = k; }
 
   // -------------------------------------------------------------- moment state
@@ -684,7 +691,8 @@ export function createMatch(env) {
     shot.R.copy(B0).sub(off).setY(0);
     // swipe controls: he is already on his way to the ball, in slow motion, while the player draws the shot
     const back = S.swipe ? SWIPE.RUN : 1.8;
-    shot.start.copy(shot.R).addScaledVector(shot.dir, -back).addScaledVector(shot.right, S.swipe ? -0.8 : -0.32);
+    // (he comes from just left of the ball's line: from further out he was outside a phone's narrow picture until the last stride)
+    shot.start.copy(shot.R).addScaledVector(shot.dir, -back).addScaledVector(shot.right, S.swipe ? -0.45 : -0.32);
     shot.ctrl.copy(shot.R).addScaledVector(shot.dir, -back / 2).addScaledVector(shot.right, -0.08);
     ballHolder.position.copy(B0);
     heroM.position.copy(shot.start); heroM.rotation.set(0, Math.atan2(B0.x - shot.start.x, B0.z - shot.start.z) * 0.5 + shot.yaw * 0.5, 0);
@@ -714,7 +722,7 @@ export function createMatch(env) {
   function shotCam() {
     // swipe controls: starts further back and closes in with him as the time runs down
     const far = S.wall ? 1.6 : 0, back = S.swipe && (S.phase === 'intro' || S.phase === 'aim') ? SWIPE.DOLLY * (S.run ? 1 - S.run.s / S.run.hold : 1) : 0;
-    const pos = shot.B0.clone().addScaledVector(shot.dir, -5.0 - far - back).addScaledVector(shot.right, 0.05 + back * 0.45).setY(2.0 + far * 0.25 + back * 0.2);
+    const pos = shot.B0.clone().addScaledVector(shot.dir, -5.0 - far - back).addScaledVector(shot.right, 0.05 + back * 0.15).setY(2.0 + far * 0.25 + back * 0.2);
     if (camera.aspect < 0.7) pos.addScaledVector(shot.dir, -0.4);
     const look = shot.B0.clone().lerp(V(0, 0, GOAL_Z), 0.6).setY(0.85);
     return { pos, look };
@@ -741,16 +749,21 @@ export function createMatch(env) {
   /** A shot stroke as { x, y } on the goal plane, power 0..1000 and curl; null for a tap or a stroke away from the goal. */
   function readStroke(s, now) {
     const a = s.pts[0], b = s.pts[s.pts.length - 1], dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
-    if (len < SWIPE.MIN || dy > -SWIPE.MIN * 0.6) return null;
+    if (len < SWIPE.MIN || dy > -Math.max(SWIPE.MIN * 0.6, len * 0.2)) return null;
     const bs = tmp.copy(shot.B0).project(camera), bx = (bs.x * 0.5 + 0.5) * W, by = (-bs.y * 0.5 + 0.5) * H;
-    ndc.set(((bx + dx * SWIPE.K) / W) * 2 - 1, -((by + dy * SWIPE.K) / H) * 2 + 1); ray.setFromCamera(ndc, camera);
+    // The stroke is carried on from the ball the way it points: K times its length, and never
+    // short of the foot of the goal. A quick short flick is a low shot into the corner it
+    // points at (it used to roll at the keeper, whatever its direction); a longer one lifts.
+    const low = (-tmp.set(0, SWIPE.LOW, GOAL_Z).project(camera).y * 0.5 + 0.5) * H;
+    const k = Math.max(SWIPE.K, (low - by) / dy);
+    ndc.set(((bx + dx * k) / W) * 2 - 1, -((by + dy * k) / H) * 2 + 1); ray.setFromCamera(ndc, camera);
     const ok = ray.ray.intersectPlane(goalPlane, hit);
     const x = clamp(ok ? hit.x : -Math.sign(ndc.x) * GW, -GW / 2, GW / 2), y = clamp(ok ? hit.y : GH, 0.15, GH);
     // power: how fast the finger is going as it lets go (a stroke that stops before it lifts is a weak one)
     let p = a; for (const q of s.pts) if (q.t >= now - SWIPE.LAST) { p = q; break; }
     const moved = s.pts.find((q) => Math.hypot(q.x - a.x, q.y - a.y) > 6) || a;
     const v = Math.max(Math.hypot(b.x - p.x, b.y - p.y) / Math.max(0.03, (now - p.t) / 1000), 0.8 * len / Math.max(0.06, (now - moved.t) / 1000));
-    const power = clamp(Math.round(750 + SWIPE.OCT * Math.log2(Math.max(v, 1) / SWIPE.V0)), 80, 1000);
+    const power = swipePower(v);
     const m = s.pts[s.pts.length >> 1], bow = ((m.x - a.x) * dy - (m.y - a.y) * dx) / len;
     return { x, y, power, curl: clamp(bow / 55, -1.3, 1.3) };
   }
@@ -785,7 +798,10 @@ export function createMatch(env) {
     if (S.phase === 'replay') { done(); return; }                // a tap skips the replay
     if (!S.swipe) { dragging = true; aimAt(e); return; }
     // a shot may be drawn while the moment is still opening: it is kept and goes off at the whistle
-    const early = S.phase === 'intro' && S.shotKind;
+    // A finger that is already down when a pass or a defense opens counts too: its stroke is
+    // read from where it is at the whistle (it used to be ignored until it was lifted, and the
+    // moment went by without an answer).
+    const early = (S.phase === 'intro' && S.shotKind) || S.phase === 'pass-intro' || S.phase === 'defend-intro';
     if (stroke || S.swiped || (!early && S.phase !== 'aim' && S.phase !== 'pass' && S.phase !== 'defend')) return;
     S.early = null;
     stroke = { id: e.pointerId, pts: [at(e)], sent: false, rgb: null }; ghost = null;
@@ -794,7 +810,11 @@ export function createMatch(env) {
     if (!S.swipe) { if (dragging) aimAt(e); return; }
     if (!stroke || e.pointerId !== stroke.id) return;
     stroke.pts.push(at(e)); if (stroke.pts.length > 240) stroke.pts.splice(1, 1);
-    if (S.phase === 'aim') previewShot(); else if (S.phase === 'pass' || S.phase === 'defend') sideSwipe();
+    if (S.phase === 'aim') previewShot();
+    else if (S.phase === 'pass' || S.phase === 'defend') {
+      if (!stroke.live) { stroke.live = true; stroke.pts.splice(0, stroke.pts.length - 2); }   // what it did before the whistle does not count
+      sideSwipe();
+    }
   };
   const onUp = (e) => {
     dragging = false;
@@ -933,23 +953,24 @@ export function createMatch(env) {
           burst(V(S.star.position.x, 2.2, S.star.position.z + 0.3), 140, 4);
         }));
       } else {
+        // their goal: the ball in our net and on with the match (nobody wants three seconds
+        // of their man celebrating)
         sfx('crowd_groan'); buzz(40); fansCheer('them');
-        rival.play('cheer', { fade: 0.3 });
-        later(0.8, () => cutTo(() => { // cut to the scorer, not two seconds of an empty net
-          setPhase('celebrate'); S.celebrateAt = simTime; S.star = rivalM; celebrateCam(simTime); camPos.copy(camTarget.pos); camLook.copy(camTarget.look);
-        }));
       }
     } else if (kind === 'save') {
       sfx('save'); buzz(25); shake = reduced ? 0 : 0.07;
       if (ours) { sfx('crowd_groan', 0.7); fansCheer('them', 0.6); } else { sfx('crowd_cheer', 0.7); fansCheer('us', 0.7); }
       const kp = keeper.b.Hips.getWorldPosition(V()), side = flight.p1.x > keeper.root.position.x ? 1 : -1;
-      camTo(V(kp.x + side * 2.2, 1.35, GOAL_Z - 4.2), V(kp.x, 0.6, GOAL_Z - 0.3), 2.2);
-    } else if (kind === 'post') {
-      sfx('post'); sfx('crowd_groan', 0.6); buzz([20, 30, 20]); shake = reduced ? 0 : 0.1;
+      camTo(V(kp.x + side * 2.4, 1.5, GOAL_Z - 5.4), V(kp.x, 0.75, GOAL_Z - 0.3), 2.2);
     } else {
-      sfx(ours ? 'crowd_groan' : 'crowd_cheer', 0.6);
+      if (kind === 'post') { sfx('post'); sfx('crowd_groan', 0.6); buzz([20, 30, 20]); shake = reduced ? 0 : 0.1; }
+      else sfx(ours ? 'crowd_groan' : 'crowd_cheer', 0.6);
+      // back and up, the whole goal in the picture: the chasing camera stopped at the keeper's
+      // feet, and he got up into the lens
+      const b = ballHolder.position;
+      camTo(V(b.x * 0.35, 2.3, GOAL_Z - 7.5), V(b.x * 0.6, 1.0, GOAL_Z), 2.2);
     }
-    if (goal && ours) later(3.0, () => cutTo(startReplay)); else later(goal ? 3.4 : 2.6, done);
+    if (goal && ours) later(3.0, () => cutTo(startReplay)); else later(goal ? 1.9 : kind === 'save' ? 2.2 : 1.8, done);
   }
   // Our goal once more from beside the goal, in slow motion: the same flight and the same
   // dive, run again from the moment the keeper sets off. A tap skips it.
@@ -986,17 +1007,20 @@ export function createMatch(env) {
   // marks one of them. The player picks a side on the ring; the engine says whether the
   // pass found its man (he finishes first time) or was lost.
   const P = { active: false };
-  const MATE_SPOTS = { left: V(2.5, 0, 1.4), right: V(-2.5, 0, 1.4) };   // screen left is +x (camera looks down +z)
-  // a raised view from behind the ball, far enough back that both mates fit a portrait screen
+  // (close together and well ahead of the ball: a phone held upright sees a narrow strip of the
+  // pitch, and with the mates wide apart the camera had to stand so far back they were specks)
+  const MATE_SPOTS = { left: V(1.5, 0, 2.0), right: V(-1.5, 0, 2.0) };   // screen left is +x (camera looks down +z)
+  const PASS_Z = -3.4;
+  // from behind our player and over his head: he is at the bottom of the picture, the two
+  // mates across the middle and the goal above them. As far back as both mates need to fit
   function passCam() {
     const half = Math.atan(Math.tan(THREE.MathUtils.degToRad(52 / 2)) * camera.aspect);
-    const d = clamp(3.6 / Math.tan(half), 8, 17), el = 0.5;
-    const look = V(0, 0.3, -0.8);
-    return { pos: look.clone().add(V(0.2, Math.sin(el) * d, -Math.cos(el) * d)), look };
+    const d = clamp(2.25 / Math.tan(half), 8.4, 11);
+    return { pos: V(0.15, 2.5 + d * 0.085, MATE_SPOTS.left.z - d), look: V(0, 0.7, MATE_SPOTS.left.z - 1.2) };
   }
   function setupPass(m) {
     setPhase('pass-intro');
-    const B0 = shot.B0.set(0, BALL_R, -4.2);
+    const B0 = shot.B0.set(0, BALL_R, PASS_Z);
     shot.dir.set(0, 0, 1); shot.right.set(-1, 0, 0); shot.yaw = 0;
     const off = heroFoot.clone(); off.y = 0;
     shot.R.copy(B0).sub(off).setY(0);
@@ -1005,7 +1029,7 @@ export function createMatch(env) {
     hero.snap('idle', { from: Math.random() * 3 });
     S.keeperAt = [0, GOAL_Z - 0.35, B0.clone()]; keeper.reset(...S.keeperAt);
     // everything from the last pass moment goes: a leftover roll kept the next pass from ever leaving the boot
-    Object.assign(P, { active: true, t: 0, open: m.openSide, mates: {}, roll: null, kickIn: undefined, cutIn: undefined, kicked: false, cutKick: false, loose: null, side: null, outcome: null, x: null, to: null });
+    Object.assign(P, { active: true, t: 0, open: m.openSide, mates: {}, roll: null, kickIn: undefined, cutIn: undefined, kicked: false, cutKick: false, loose: null, chase: null, side: null, outcome: null, x: null, to: null });
     // each mate stands so his right boot meets a ball rolled to his spot, facing the goal
     ['left', 'right'].forEach((side, i) => {
       const x = mates[i]; if (!x) return;
@@ -1043,7 +1067,7 @@ export function createMatch(env) {
       const foot = rivalFoot.clone().applyAxisAngle(V(0, 1, 0), rivalM.rotation.y); foot.y = 0;
       P.to = P.marker.clone().add(foot).setY(BALL_R);
     }
-    else P.to = x.spot.clone().addScaledVector(x.spot.clone().sub(B0).setY(0).normalize(), 6).add(V(Math.sign(x.spot.x) * 1.5, 0, -1)).setY(BALL_R);
+    else { P.to = x.spot.clone().add(V(Math.sign(x.spot.x) * 2.6, 0, 4.2)).setY(BALL_R); P.chase = { x, t: 0 }; }   // too long: ahead of him toward the corner, and he goes after it
     const dir = P.to.clone().sub(B0).setY(0).normalize(), yaw = Math.atan2(dir.x, dir.z);
     const off = heroFoot.clone().applyAxisAngle(V(0, 1, 0), yaw); off.y = 0;
     const R = B0.clone().sub(off).setY(0);
@@ -1051,7 +1075,8 @@ export function createMatch(env) {
     hero.play('kick', { fade: 0.08, loop: false, from: KICK_FROM, speed: KICK_STEP, then: 'idle' }); heroFeet.stepNow(STRIDE_A, 0.08, 'Left');
     S.kickT = 0; S.kickAt = STRIDE_T; S.passFrom = B0;
     mateRings.forEach((r) => (r.visible = false)); markRing.visible = false;
-    camTo(B0.clone().add(V(-dir.x * 3 + 0.6, 2.4, -dir.z * 3 - 1.5)), P.to.clone().lerp(B0, 0.35).setY(0.6), 2.4);
+    if (P.chase) camTo(B0.clone().add(V(-Math.sign(x.spot.x) * 1.2, 3.4, -4.6)), x.spot.clone().setY(0.6), 2.2);
+    else camTo(B0.clone().add(V(-dir.x * 3 + 0.6, 2.4, -dir.z * 3 - 1.5)), P.to.clone().lerp(B0, 0.35).setY(0.6), 2.4);
   }
   function updatePass(dt) {
     if (!P.active) return;
@@ -1084,6 +1109,22 @@ export function createMatch(env) {
       if (r.u >= 1) { r.end = true; passArrived(); }
     }
     if (P.loose) looseBall(P.loose, dt, 1.2);   // a cleared or overhit ball rolls on and stops
+    if (P.loose || P.chase) camTarget.look.lerp(tmp.copy(ballHolder.position).setY(0.5), 1 - Math.exp(-2.5 * dt));
+    // the mate an overhit pass was meant for sets off after it once it is on its way (a man
+    // who stood and watched the ball roll past looked like a frozen screen)
+    const c = P.chase;
+    if (c && P.roll) {
+      c.t += dt;
+      const m = c.x.m, to = tmp.copy(ballHolder.position).sub(m.position).setY(0), gap = to.length();
+      if (c.t > 0.3 && !c.stop) {
+        if (!c.on) { c.on = true; c.x.a.play('run', { fade: 0.15 }); c.x.feet.stepNow(0.16, 0.05); }
+        const v = 4.6 * smooth(0.3, 0.8, c.t);
+        c.x.a.A.run.timeScale = clamp(v / c.x.run.ground, 0.5, 2);
+        m.rotation.y += wrapAngle(Math.atan2(to.x, to.z) - m.rotation.y) * (1 - Math.exp(-8 * dt));
+        m.position.addScaledVector(tmp2.set(Math.sin(m.rotation.y), 0, Math.cos(m.rotation.y)), v * dt);
+        if (gap < 0.9 && c.t > 1 || m.position.z > GOAL_Z - 1.5 || Math.abs(m.position.x) > TX - 1) { c.stop = true; c.x.a.play('idle', { fade: 0.3 }); }
+      }
+    }
   }
   function passArrived() {
     const x = P.x;
@@ -1102,17 +1143,20 @@ export function createMatch(env) {
       sfx('kick', 0.6); sfx('crowd_cheer', 0.5); fansCheer('them', 0.5);
       const yaw = rivalM.rotation.y + (Math.random() - 0.5) * 0.3;   // the way he faces: back up the pitch
       P.loose = V(Math.sin(yaw) * 7.5, 2.6, Math.cos(yaw) * 7.5);
-    } else { // overhit: past the mate toward the touchline
+      // from outside the mate, looking in (a camera between him and the ball stood on our own player)
+      camTo(x.m.position.clone().add(V(Math.sign(x.m.position.x) * 2.4, 2.2, -4.4)), x.m.position.clone().setY(0.7), 2);
+    } else { // overhit: past the mate toward the corner
       sfx('crowd_groan', 0.6);
-      P.loose = P.to.clone().sub(S.passFrom).setY(0).normalize().multiplyScalar(2.5);
+      P.loose = P.to.clone().sub(S.passFrom).setY(0).normalize().multiplyScalar(3.2);
     }
-    // from outside the mate, looking in (a camera between him and the ball stood on our own player)
-    camTo(x.m.position.clone().add(V(Math.sign(x.m.position.x) * 2.4, 2.0, -3.8)), x.m.position.clone().setY(0.7), 2);
-    later(2.4, done);
+    later(1.9, done);
   }
 
   // -------------------------------------------------------------- defense moment
   const D = { active: false };
+  // the camera looks over our defender's head: from shoulder height his back hid the forward
+  // and the shoulder the player has to read
+  const DEF_CAM_H = 3.3, DEF_CAM_BACK = 4.7, READ_SLOW = 0.6;
   function setupDefense(m) {
     setPhase('defend-intro');
     const s = m.attackSide === 'left' ? -1 : 1;   // engine attackSide: the forward goes (and drops his shoulder) this way; +1 = screen right (+x)
@@ -1124,20 +1168,20 @@ export function createMatch(env) {
     rivalM.visible = true; rivalM.position.set(D.x, 0, D.z); rivalM.rotation.set(0, 0, 0); rival.snap('run', { speed: RIVAL_RUN, from: rivalRun.touchT });
     ballHolder.position.set(D.x + 0.1, BALL_R, D.z + 0.6);
     keeper.reset(0, GOAL_Z - 0.35, V(0, 0, 0));
-    camPos.set(0.4, 2.4, DEF_Z + 5.5); camLook.set(0, 1, DEF_Z - 6);
-    camTo(V(0.35, 2.05, DEF_Z + 4.0), V(0, 0.55, DEF_Z - 5), 2.2);
+    camPos.set(0.4, 3.6, DEF_Z + 6.2); camLook.set(0, 1, DEF_Z - 6);
+    camTo(V(0.35, DEF_CAM_H, DEF_Z + DEF_CAM_BACK), V(0, 0.8, DEF_Z - 5), 2.2);
     later(0.9, () => { sfx('whistle_start', 0.6); setPhase('defend'); });
   }
   const defTiming = (d) => clamp(750 * (ATT_START - d) / (ATT_START - 2.4), 0, 1000);
 
   /** The player's slide: side +1 right, −1 left, at the timing the screen sent, with the engine's outcome. */
-  function tackle(side, timing, outcome) {
+  function tackle(side, timing, outcome, auto = false) {
     if (S.phase !== 'defend' || D.tapped) return;
     D.tapped = true; D.side = side; D.timing = timing; D.after = outcome;
     setPhase('tackle');
     const read = side === D.s, timed = Math.abs(D.timing - 750) <= 150;
     D.result = outcome === 'stopped' ? 'stopped' : 'beaten';
-    on.grade(timed ? (Math.abs(D.timing - 750) <= 60 ? 'perfect' : 'timed') : D.timing < 600 ? 'early' : 'late');
+    if (!auto) on.grade(timed ? (Math.abs(D.timing - 750) <= 60 ? 'perfect' : 'timed') : D.timing < 600 ? 'early' : 'late');
     // the slide: aim it at where the ball will be when the foot gets there
     const speed = 1.15, tc = SLIDE_CONTACT / speed;
     const ahead = D.z + 0.6 + D.speed * tc;
@@ -1204,7 +1248,9 @@ export function createMatch(env) {
     if (!D.tapped) {
       if (S.phase === 'defend') { heroM.position.z = Math.min(DEF_Z + 1.2, hz + dt * 0.7); heroM.position.x = lerp(heroM.position.x, D.x * 0.5, dt * 2); }
       if (S.phase === 'defend') on.ring(defTiming(heroM.position.z - D.z) / 1000);
-      if (d < 1.7 && S.phase === 'defend') { // never tackled: he goes past
+      if (d < 1.7 && S.phase === 'defend' && D.skip === 'stopped') { // never tackled, and the engine says our man wins it anyway: he goes in on his own (the forward used to run past and miss while the commentary said the ball was won)
+        on.skipped(); tackle(D.s, 750, 'stopped', true);
+      } else if (d < 1.7 && S.phase === 'defend') { // never tackled: he goes past
         D.tapped = true; D.result = 'beaten'; D.after = D.skip === 'conceded' ? 'conceded' : 'survived'; D.cut = 1; D.cutDir = D.s; D.side = 0; D.timing = 1000;
         setPhase('tackle'); on.skipped();
         hero.play('idle', { fade: 0.3 });
@@ -1240,15 +1286,15 @@ export function createMatch(env) {
     if (D.past && !D.shotQueued && !S.drill && D.z > GOAL_Z - 8.6) { D.shotQueued = true; rivalShot(); }
     // cue ring over the dropping shoulder
     const sh = bone(rivalM, D.s > 0 ? 'LeftArm' : 'RightArm');
-    if (sh) { sh.getWorldPosition(cue.position); cue.material.opacity = D.tapped ? 0 : D.dip * 0.9 * (0.75 + 0.25 * Math.sin(D.t * 12)); }
+    if (sh) { sh.getWorldPosition(cue.position); cue.position.x += D.s * 0.12; cue.scale.setScalar(0.62 + 0.08 * Math.sin(D.t * 12)); cue.material.opacity = D.tapped ? 0 : D.dip * 0.95; }
     // camera: in front of the defender, looking back up the pitch at the forward. Beaten: it
     // backs away toward our goal ahead of him, so he keeps running at the lens with the
     // defender left behind him (the old cut to a camera behind the forward stood right behind
     // our own player, whose back filled the screen); rivalShot() cuts behind him for the strike
-    if (D.contact) { const h = heroBody(), mx = (h.x + D.x) / 2, mz = (h.z + D.z) / 2; camTo(V(mx + D.side * 1.2, 2.1, mz + 4.8), V(mx, 0.75, mz), 1.8); }   // both of them, from the front
+    if (D.contact) { const h = heroBody(), mx = (h.x + D.x) / 2, mz = (h.z + D.z) / 2, d = fitDist(Math.abs(h.x - D.x) / 2 + 1.1, 4.8, 9); camTo(V(mx + D.side * 0.6, 1.3 + d * 0.22, mz + d), V(mx, 0.75, mz), 2.2); }   // both of them, from the front, however narrow the screen
     else if (D.shooting) { /* set by rivalShot */ }
     else if (D.past) camTo(V(D.x + D.cutDir * 0.5, 1.6, D.z + 4.4), V(D.x, 0.95, D.z), 3.2);
-    else { const cz = Math.max(heroM.position.z, DEF_Z) + 4.0, follow = D.result === 'beaten' ? 0.85 : 0.5; camTo(V(0.35 + D.x * 0.2, 2.05, cz), V(D.x * follow, 0.55, D.z + 1.5), D.tapped ? 3 : 2.2); }
+    else { const cz = Math.max(heroM.position.z, DEF_Z) + DEF_CAM_BACK, follow = D.result === 'beaten' ? 0.85 : 0.5; camTo(V(0.35 + D.x * 0.2, DEF_CAM_H, cz), V(D.x * follow, 0.8, Math.min(D.z + 1.5, heroM.position.z - 1.2)), D.tapped ? 3 : 2.2); }
   }
   // the defender's body on the ground plane (follows the slide), and the push that keeps the
   // forward outside it; legs are skipped while he hurdles them
@@ -1288,7 +1334,7 @@ export function createMatch(env) {
     on.result({ kind: 'stopped', by: 'us' });
     if (S.drill) { later(1.1, done); return; }
     sfx('crowd_cheer', 0.7); fansCheer('us', 0.8);
-    later(2.6, done);
+    later(2.1, done);
   }
   function rivalShot() {
     // set the forward behind the ball and strike
@@ -1629,6 +1675,7 @@ export function createMatch(env) {
       worldScale = lerp(worldScale, S.run.scale, 0.25);
       if (!S.swiped) { S.run.real += rdt; on.ring(clamp(1 - S.run.real / S.run.win, 0, 1)); if (S.run.real >= S.run.win) expireShot(); }
     } else if (slowTimer > 0) { slowTimer -= rdt; worldScale = lerp(worldScale, 0.3, 0.25); if (slowTimer <= 0) slowTimer = -1; }
+    else if (S.phase === 'defend' && D.dip > 0 && !S.drill && !reduced) worldScale = lerp(worldScale, READ_SLOW, 0.12);   // the shoulder has dropped: a breath to read it
     else worldScale = lerp(worldScale, 1, S.phase === 'runup' ? 0.4 : 0.08);
     if (S.phase === 'aim' || S.phase === 'intro' || S.phase === 'defend-intro' || S.phase === 'pass') slowTimer = 0;
     const dt = rdt * worldScale;
@@ -1647,7 +1694,8 @@ export function createMatch(env) {
     updateKick(dt); updateDefense(dt); updatePass(dt); poseRival();
     if (S.phase === 'pass') on.ring(tri(P.t, PASS_PERIOD));
     keeper.update(dt, time, flight.active ? ballHolder.position : null);
-    heroFeet.on = hero.cur !== hero.A.slideR && hero.cur !== hero.A.slideL && !(PD && PD.type !== 'pas');   // he darts and runs on the spot in the other drills heroFeet.apply(dt);
+    heroFeet.on = hero.cur !== hero.A.slideR && hero.cur !== hero.A.slideL && !(PD && PD.type !== 'pas');   // he darts and runs on the spot in the other drills
+    heroFeet.apply(dt);
     if (rivalM.visible) { rivalFeet.on = rival.cur !== rival.A.hurdle; rivalFeet.apply(dt); }
     for (const x of mates) if (x.m.visible) { x.feet.apply(dt); x.m.position.y = 0; x.ground.apply(); }
     for (const x of wall) if (x.m.visible) x.feet.apply(dt);

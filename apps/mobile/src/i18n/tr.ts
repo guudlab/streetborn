@@ -1374,7 +1374,7 @@ export const tr = {
   'live.me.lost': 'Pasın kesildi',
   'live.me.stopped': 'Topu kaptın',
   'live.me.conceded': 'Forvet geçti, gol',
-  'live.me.survived': 'Forvet geçti, auta attı',
+  'live.me.survived': 'Forvet geçti ama gol olmadı',
   'live.me.skipped': 'Pozisyon geçti gitti',
   'live.decide.hint': 'Sahaya bak: boşta arkadaş mı var, kaleye yol mu açık?',
   'live.decide.shot': 'Şut',

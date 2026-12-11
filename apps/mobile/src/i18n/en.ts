@@ -1375,7 +1375,7 @@ export const en: Record<Key, string> = {
   'live.me.lost': 'Your pass was cut out',
   'live.me.stopped': 'You won the ball',
   'live.me.conceded': 'Their forward got past, goal',
-  'live.me.survived': 'Their forward got past, but missed',
+  'live.me.survived': 'Their forward got past, but no goal',
   'live.me.skipped': 'The chance came and went',
   'live.decide.hint': 'Look at the pitch: a free teammate, or a clear path to goal?',
   'live.decide.shot': 'Shoot',
