@@ -217,34 +217,226 @@ export function createMatch(env) {
 
   // -------------------------------------------------------------- goals + nets
   const white = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35, metalness: 0.1, emissive: 0x222222 });
-  const netMat = new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: 0.32 });
-  function goalFrame(z, dir) { // dir = +1: net behind the line toward +z
+  const NET_A = 0.32;   // how faint the mesh is where nothing moves it
+  const netMat = new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: NET_A });
+  // The four panels of a net, each in its frame of bars (goal space: x across, y up, z from the
+  // line into the goal): the knot at column 0, row 0, one step along the columns and one along
+  // the rows, how many of each, and the way out of the goal.
+  const NET_PANELS = [
+    { o: [-GW / 2, GH, GD], u: [1, 0, 0], v: [0, -1, 0], nu: 44, nv: 20, du: GW / 44, dv: GH / 20, n: [0, 0, 1] },     // back
+    { o: [GW / 2, GH, GD], u: [0, 0, -1], v: [0, -1, 0], nu: 14, nv: 20, du: GD / 14, dv: GH / 20, n: [1, 0, 0] },     // the side at +x
+    { o: [-GW / 2, GH, GD], u: [0, 0, -1], v: [0, -1, 0], nu: 14, nv: 20, du: GD / 14, dv: GH / 20, n: [-1, 0, 0] },   // the side at -x
+    { o: [-GW / 2, GH, GD], u: [1, 0, 0], v: [0, 0, -1], nu: 44, nv: 14, du: GW / 44, dv: GD / 14, n: [0, 1, 0] },     // roof
+  ];
+  let netKnots = 0; for (const p of NET_PANELS) { p.base = netKnots; netKnots += (p.nu + 1) * (p.nv + 1); }
+  function netGeometry() {
+    const at = new Float32Array(netKnots * 3), index = [];
+    for (const p of NET_PANELS) {
+      const w = p.nu + 1;
+      for (let r = 0; r <= p.nv; r++) for (let c = 0; c <= p.nu; c++) {
+        const i = p.base + r * w + c;
+        for (let k = 0; k < 3; k++) at[i * 3 + k] = p.o[k] + p.u[k] * p.du * c + p.v[k] * p.dv * r;
+        if (c < p.nu && r < p.nv) index.push(i, i + w, i + 1, i + w, i + w + 1, i + 1);
+      }
+    }
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(at, 3)); geo.setIndex(index);
+    return geo;
+  }
+  // The net of the goal the match is played on is a cloth (the far goal's is scenery). Every
+  // knot that is not on a bar is held three ways: by the tension of the mesh (so a blow runs
+  // across the panel as a ripple and dies out), by a pull back to where it hangs, and by its
+  // threads, which give only so far. Along its panel a knot moves easily, so round a ball that
+  // has pushed the mesh out the knots are drawn in toward it: that is what shows from in
+  // front, where the bulge itself points away from the camera. The ball is a sphere the mesh
+  // cannot be inside of. Knots that are out of place or moving are drawn brighter, like a net
+  // catching the floodlights.
+  const NET_SPEED = 6.5, NET_HOME = 9, NET_DRAG = 3.4, NET_SLIDE = 0.3, NET_STRETCH = 1.06;   // m/s a ripple travels, how hard (1/s) a knot is pulled home, what it loses a second, how much less of both along the panel, how far a thread gives
+  const NET = (() => {
+    const geo = netGeometry(), posA = geo.attributes.position, pos = posA.array, rest = pos.slice();
+    const vel = new Float32Array(netKnots * 3), was = new Float32Array(netKnots * 3), tint = new Float32Array(netKnots * 4).fill(1);
+    for (let i = 0; i < netKnots; i++) tint[i * 4 + 3] = NET_A;
+    const tintA = new THREE.BufferAttribute(tint, 4); geo.setAttribute('color', tintA);
+    posA.setUsage(THREE.DynamicDrawUsage); tintA.setUsage(THREE.DynamicDrawUsage);
+    geo.boundingSphere = new THREE.Sphere(V(0, GH / 2, GD / 2), 3.6);   // (the knots move: the sphere has room for it)
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, vertexColors: true }));
+    const fixed = new Uint8Array(netKnots).fill(1), free = [];
+    for (const p of NET_PANELS) {
+      p.free = free.length; p.axis = p.n.findIndex((x) => x !== 0);
+      for (let r = 1; r < p.nv; r++) for (let c = 1; c < p.nu; c++) { const i = p.base + r * (p.nu + 1) + c; fixed[i] = 0; free.push(i); }
+      p.freeEnd = free.length;
+    }
+    const TENSION = (NET_SPEED / NET_PANELS[0].dv) ** 2, HOME = NET_HOME ** 2, RC = BALL_R + 0.015, STEP = 1 / 120, REACH = 10;
+    const none = [0, 0, 0, 0], last = V(), at = [0, 0, 0, 0, 0, 0, 0, 0];
+    let awake = false, still = 0;
+    // the mesh is kept off the ball: `mode` says, panel by panel, whether the ball is in the goal (1: the mesh goes out before it) or against it from outside (-1)
+    function cap(bx, by, bz, mode) {
+      for (let f = 0; f < 4; f++) {
+        const s = mode[f]; at[f * 2] = -1; if (!s) continue;
+        const p = NET_PANELS[f], n = p.n, cx = bx - p.o[0], cy = by - p.o[1], cz = bz - p.o[2];
+        if (s * (cx * n[0] + cy * n[1] + cz * n[2]) + RC < -0.2) continue;   // nowhere near this panel
+        const ca = (cx * p.u[0] + cy * p.u[1] + cz * p.u[2]) / p.du, cb = (cx * p.v[0] + cy * p.v[1] + cz * p.v[2]) / p.dv;
+        at[f * 2] = Math.round(ca); at[f * 2 + 1] = Math.round(cb);
+        const c0 = Math.max(1, Math.floor(ca - 3)), c1 = Math.min(p.nu - 1, Math.ceil(ca + 3)), r0 = Math.max(1, Math.floor(cb - 3)), r1 = Math.min(p.nv - 1, Math.ceil(cb + 3));
+        for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+          const a = (p.base + r * (p.nu + 1) + c) * 3, dx = pos[a] - bx, dy = pos[a + 1] - by, dz = pos[a + 2] - bz;
+          const dn = (dx * n[0] + dy * n[1] + dz * n[2]) * s, t2 = dx * dx + dy * dy + dz * dz - dn * dn;
+          if (t2 >= RC * RC) continue;
+          const m = (Math.sqrt(RC * RC - t2) - dn) * s;
+          if (m * s > 0) { pos[a] += n[0] * m; pos[a + 1] += n[1] * m; pos[a + 2] += n[2] * m; }
+        }
+      }
+    }
+    // the threads: no knot further from the next one of its row and of its column than a thread gives (a window of a panel, there or back)
+    function threads(p, c0, c1, r0, r1, back) {
+      const w = p.nu + 1, cols = c1 - c0 + 1, count = cols * (r1 - r0 + 1), mu = p.du * NET_STRETCH, mv = p.dv * NET_STRETCH;
+      for (let q = 0; q < count; q++) {
+        const m = back ? count - 1 - q : q, r = r0 + ((m / cols) | 0), c = c0 + (m % cols), i = p.base + r * w + c;
+        for (let dir = 0; dir < 2; dir++) {
+          if (dir ? r >= p.nv : c >= p.nu) continue;
+          const j = dir ? i + w : i + 1, max = dir ? mv : mu, a = i * 3, b = j * 3;
+          const dx = pos[b] - pos[a], dy = pos[b + 1] - pos[a + 1], dz = pos[b + 2] - pos[a + 2], d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 <= max * max) continue;
+          const wi = 1 - fixed[i], wj = 1 - fixed[j], s = (1 - max / Math.sqrt(d2)) / (wi + wj);
+          if (wi) { pos[a] += dx * s; pos[a + 1] += dy * s; pos[a + 2] += dz * s; }
+          if (wj) { pos[b] -= dx * s; pos[b + 1] -= dy * s; pos[b + 2] -= dz * s; }
+        }
+      }
+    }
+    function tick(h, bx, by, bz, mode) {
+      const drag = Math.exp(-NET_DRAG * h), F = free.length;
+      for (const p of NET_PANELS) {
+        const w = (p.nu + 1) * 3;
+        for (let f = p.free; f < p.freeEnd; f++) {
+          const a = free[f] * 3;
+          for (let k = 0; k < 3; k++) {
+            const i = a + k, u = pos[i] - rest[i], q = (k === p.axis ? 1 : NET_SLIDE) * h;
+            const pull = pos[i - 3] - rest[i - 3] + pos[i + 3] - rest[i + 3] + pos[i - w] - rest[i - w] + pos[i + w] - rest[i + w] - 4 * u;
+            vel[i] = (vel[i] + (pull * TENSION - u * HOME) * q) * drag;
+          }
+        }
+      }
+      for (let f = 0; f < F; f++) { const a = free[f] * 3; was[a] = pos[a]; was[a + 1] = pos[a + 1]; was[a + 2] = pos[a + 2]; pos[a] += vel[a] * h; pos[a + 1] += vel[a + 1] * h; pos[a + 2] += vel[a + 2] * h; }
+      for (let pass = 0; pass < 2; pass++) { for (const p of NET_PANELS) threads(p, 0, p.nu, 0, p.nv, pass); cap(bx, by, bz, mode); }
+      // round the ball the threads are worked through again and again: there the mesh is pulled hard, and a pull is slow to travel from thread to thread
+      for (let pass = 0; pass < 6; pass++) {
+        for (let f = 0; f < 4; f++) if (at[f * 2] >= 0) { const p = NET_PANELS[f]; threads(p, Math.max(0, at[f * 2] - REACH), Math.min(p.nu, at[f * 2] + REACH), Math.max(0, at[f * 2 + 1] - REACH), Math.min(p.nv, at[f * 2 + 1] + REACH), pass & 1); }
+        cap(bx, by, bz, mode);
+      }
+      const ih = 1 / h;
+      for (let f = 0; f < F; f++) { const a = free[f] * 3; vel[a] = (pos[a] - was[a]) * ih; vel[a + 1] = (pos[a + 1] - was[a + 1]) * ih; vel[a + 2] = (pos[a + 2] - was[a + 2]) * ih; }
+    }
+    function flat() {
+      pos.set(rest); vel.fill(0); for (let i = 0; i < netKnots; i++) tint[i * 4 + 3] = NET_A;
+      posA.needsUpdate = true; tintA.needsUpdate = true; awake = false; still = 0;
+    }
+    return {
+      mesh,
+      /** One frame: `ball` is where the ball is now (world), `mode` how it stands to each panel, `near` whether it is at the mesh. */
+      update(dt, ball, mode, near) {
+        const bx = ball.x, by = ball.y, bz = ball.z - GOAL_Z, moved = Math.abs(bx - last.x) + Math.abs(by - last.y) + Math.abs(bz - last.z) > 1e-5;
+        if (near) awake = true;
+        if (!near || moved) still = 0;
+        if (!awake || dt < 1e-6) { last.set(bx, by, bz); return; }
+        if (still < 40) {   // (a net that hangs still on a ball that lies still is left as it is; once the ball is gone it swings back)
+          const n = Math.min(8, Math.ceil(dt / STEP)), h = Math.min(dt / n, STEP);
+          for (let k = 1; k <= n; k++) { const t = k / n; tick(h, last.x + (bx - last.x) * t, last.y + (by - last.y) * t, last.z + (bz - last.z) * t, near ? mode : none); }
+        }
+        last.set(bx, by, bz);
+        let far = 0, fast = 0;
+        for (let f = 0; f < free.length; f++) {
+          const i = free[f], a = i * 3, ux = pos[a] - rest[a], uy = pos[a + 1] - rest[a + 1], uz = pos[a + 2] - rest[a + 2];
+          const u = Math.sqrt(ux * ux + uy * uy + uz * uz), v = Math.sqrt(vel[a] * vel[a] + vel[a + 1] * vel[a + 1] + vel[a + 2] * vel[a + 2]);
+          if (u > far) far = u; if (v > fast) fast = v;
+          tint[i * 4 + 3] = NET_A + (0.82 - NET_A) * Math.min(1, u * 1.3 + v * 0.1);
+        }
+        if (!near && far < 0.004 && fast < 0.04) { flat(); return; }
+        still = fast < 0.03 ? still + 1 : 0;
+        posA.needsUpdate = true; tintA.needsUpdate = true;
+      },
+      /** A blow the mesh takes at a point (world) of panel `f` without the ball going into it: `speed` m/s out of the goal. */
+      kick(f, at, speed) {
+        const p = NET_PANELS[f], n = p.n, x = at.x, y = at.y, z = at.z - GOAL_Z, v = clamp(speed, -14, 14) * 0.55;
+        for (let i = p.free; i < p.freeEnd; i++) {
+          const a = free[i] * 3, dx = rest[a] - x, dy = rest[a + 1] - y, dz = rest[a + 2] - z, dn = dx * n[0] + dy * n[1] + dz * n[2];
+          const g = v * Math.exp(-(dx * dx + dy * dy + dz * dz - dn * dn) / 0.08);
+          vel[a] += n[0] * g; vel[a + 1] += n[1] * g; vel[a + 2] += n[2] * g;
+        }
+        awake = true; still = 0;
+      },
+      /** Hangs straight again, at once (only where the picture is cut). */
+      reset() { if (awake) flat(); },
+    };
+  })();
+  function goalFrame(z, dir, net) { // dir = +1: net behind the line toward +z
     const g = new THREE.Group(); g.position.z = z; if (dir < 0) g.rotation.y = Math.PI; scene.add(g);
     const bar = (len, axis, x, y, zz, r = 0.06) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 16), white); if (axis === 'x') m.rotation.z = Math.PI / 2; if (axis === 'z') m.rotation.x = Math.PI / 2; m.position.set(x, y, zz); m.castShadow = true; g.add(m); };
     bar(GH, 'y', -GW / 2, GH / 2, 0); bar(GH, 'y', GW / 2, GH / 2, 0); bar(GW + 0.12, 'x', 0, GH, 0);
     bar(GD, 'z', -GW / 2, 0.03, GD / 2, 0.03); bar(GD, 'z', GW / 2, 0.03, GD / 2, 0.03);
     bar(GW, 'x', 0, 0.03, GD, 0.03); bar(GH, 'y', -GW / 2, GH / 2, GD, 0.03); bar(GH, 'y', GW / 2, GH / 2, GD, 0.03);
     bar(GW, 'x', 0, GH, GD, 0.03); bar(GD, 'z', -GW / 2, GH, GD / 2, 0.03); bar(GD, 'z', GW / 2, GH, GD / 2, 0.03);
-    const back = new THREE.Mesh(new THREE.PlaneGeometry(GW, GH, 44, 20), netMat); back.position.set(0, GH / 2, GD); g.add(back);
-    for (const sx of [-1, 1]) { const side = new THREE.Mesh(new THREE.PlaneGeometry(GD, GH, 14, 20), netMat); side.rotation.y = Math.PI / 2; side.position.set(sx * GW / 2, GH / 2, GD / 2); g.add(side); }
-    const top = new THREE.Mesh(new THREE.PlaneGeometry(GW, GD, 44, 14), netMat); top.rotation.x = Math.PI / 2; top.position.set(0, GH, GD / 2); g.add(top);
-    return back;
+    g.add(net);
   }
-  const backNet = goalFrame(GOAL_Z, 1); goalFrame(GOAL2_Z, -1);
-  const netBase = backNet.geometry.attributes.position.array.slice();
-  const net = { amp: 0, vel: 0, x: 0, y: 1 };
-  function updateNet(dt) {
-    if (Math.abs(net.amp) < 1e-4 && Math.abs(net.vel) < 1e-3) { if (net.amp) { net.amp = 0; net.vel = 0; } else if (net.flat) return; }
-    net.flat = net.amp === 0;
-    net.vel += (-90 * net.amp - 7 * net.vel) * dt; net.amp += net.vel * dt;
-    const p = backNet.geometry.attributes.position;
-    for (let i = 0; i < p.count; i++) {
-      const bx = netBase[i * 3], by = netBase[i * 3 + 1] + GH / 2;
-      const d2 = (bx - net.x) ** 2 + (by - net.y) ** 2;
-      const edge = Math.min(1, (GW / 2 - Math.abs(bx)) * 2, by * 2, (GH - by) * 2);
-      p.array[i * 3 + 2] = net.amp * Math.exp(-d2 / 0.45) * Math.max(0, edge);
+  goalFrame(GOAL_Z, 1, NET.mesh); goalFrame(GOAL2_Z, -1, new THREE.Mesh(netGeometry(), netMat));
+
+  // The ball and the net. A ball is in the goal once it has come through the mouth, and from
+  // then on the back, the sides and the roof hold it: each gives like a soft wall (a spring
+  // that only pushes and soaks up nearly all of the blow), stiffer the nearer the bars it is
+  // hit, and never further than the mesh can go. The back gives half a metre; the sides and
+  // the roof hardly at all, because a ball in a bulge of theirs is drawn outside the post or
+  // over the bar from in front, and that reads as a ball that went through. It grips: what
+  // speed the ball had along the panel is gone with the blow, so it drops where it struck. A
+  // ball that meets a panel from outside (the side netting, the roof) is kept out the same way.
+  const NB = { in: false, on: [0, 0, 0, 0], v0: [0, 0, 0, 0], mode: [0, 0, 0, 0], near: false, touch: 0, inside: false };
+  const NET_SOFT = 8.7, NET_SOAK = 1.5, NET_GRIP = 0.55, NET_RUB = 3;   // spring (1/s) and its damping; friction
+  const NET_GIVE = [0.06, 0.9, 0.5], NET_GIVE_SIDE = [0.03, 0.3, 0.07];   // how far it gives: at a bar, more per metre from the bars, at most
+  function netFree() { NB.in = false; for (let f = 0; f < 4; f++) NB.on[f] = NB.v0[f] = 0; }
+  function netBall(pos, vel, h) {
+    const hw = GW / 2;
+    let x = pos.x, y = pos.y, z = pos.z - GOAL_Z;
+    if (z < -0.5 || z > GD + 1.2 || Math.abs(x) > hw + 1.2 || y > GH + 1.2) { netFree(); return; }   // nowhere near the goal
+    if (NB.in) { if (z < 0) NB.in = false; }
+    else if (Math.abs(x) < hw && y < GH && z > 0 && z < GD && !(NB.on[0] || NB.on[1] || NB.on[2] || NB.on[3])) {
+      // through the mouth; or, where one step was long enough to carry it through a panel, it is against that panel from outside
+      const px = x - vel.x * h, py = y - vel.y * h, pz = z - vel.z * h, f = pz >= GD ? 0 : px >= hw ? 1 : px <= -hw ? 2 : py >= GH ? 3 : -1;
+      if (f < 0) NB.in = true; else NB.on[f] = 1;
     }
-    p.needsUpdate = true;
+    for (let f = 0; f < 4; f++) {
+      x = pos.x; y = pos.y; z = pos.z - GOAL_Z;
+      // how far out of the goal past this panel the ball is, and how far from the bars that hold the panel
+      const n = f === 0 ? z - GD : f === 1 ? x - hw : f === 2 ? -x - hw : y - GH;
+      const e = f === 0 ? Math.min(hw - Math.abs(x), y, GH - y) : f === 3 ? Math.min(hw - Math.abs(x), z, GD - z) : Math.min(z, GD - z, y, GH - y);
+      let s = 1;
+      if (!NB.in) {
+        if (!NB.on[f] && e > 0 && n >= 0 && n < BALL_R) NB.on[f] = 1;
+        if (!NB.on[f]) { if (e > 0 && n >= 0 && n < BALL_R + 0.04) NB.near = true; continue; }
+        s = -1;
+      }
+      const d = s * n + BALL_R;   // how deep in the mesh
+      if (s < 0 && (d <= -0.02 || e < -BALL_R)) { NB.on[f] = NB.v0[f] = 0; continue; }
+      if (d > -0.04) NB.near = true;
+      if (d <= 0) { NB.v0[f] = 0; continue; }
+      const nx = f === 1 ? 1 : f === 2 ? -1 : 0, ny = f === 3 ? 1 : 0, nz = f === 0 ? 1 : 0;
+      let vn = vel.x * nx + vel.y * ny + vel.z * nz;
+      if (!NB.v0[f]) NB.v0[f] = Math.max(s * vn, 0.5);
+      const give = f ? NET_GIVE_SIDE : NET_GIVE, lim = Math.min(give[2], give[0] + give[1] * Math.max(0, e));
+      const k = clamp((0.3 * NB.v0[f]) / lim, NET_SOFT, 90);   // stiff enough to stop it inside what the mesh gives there
+      // (the mesh pushes and never pulls: it takes speed off a ball going in and gives a little back, no more)
+      const into = s * vn, blow = Math.max(0, into - (into - k * k * d * h) / (1 + 2 * NET_SOAK * k * h));
+      let tx = vel.x - nx * vn, ty = vel.y - ny * vn, tz = vel.z - nz * vn;
+      const along = Math.hypot(tx, ty, tz), grip = along > 1e-6 ? Math.max(0, 1 - (NET_GRIP * blow) / along) * Math.exp(-NET_RUB * h) : 0;
+      vn -= s * blow; tx *= grip; ty *= grip; tz *= grip;
+      if (d > lim) {   // as far as the mesh goes here
+        const over = (d - lim) * s; pos.x -= nx * over; pos.y -= ny * over; pos.z -= nz * over;
+        if (s * vn > 0) { if (s * vn > 1.5) NET.kick(f, pos, vn); vn *= -0.12; }
+      }
+      vel.set(tx + nx * vn, ty + ny * vn, tz + nz * vn);
+      if (d > NB.touch) NB.touch = d;
+      if (s > 0) NB.inside = true;
+    }
+  }
+  function updateNet(dt) {
+    for (let f = 0; f < 4; f++) NB.mode[f] = NB.in ? 1 : NB.on[f] ? -1 : 0;
+    NET.update(dt, ballHolder.position, NB.mode, NB.near);
   }
 
   // -------------------------------------------------------------- mahalle surroundings
@@ -621,7 +813,7 @@ export function createMatch(env) {
 
   // -------------------------------------------------------------- moment state
   const S = { phase: 'menu', t: 0, shots: 0, freekicks: 0, defenses: 0, marks: 0, first: true, camCuts: 0 };
-  const flight = { active: false, u: 0, D: 0.6, p0: V(), c: V(), p1: V(), vel: V(), at: V(), mode: 'curve', outcome: null, resolved: false, spin: V(), held: false, by: 'us' };
+  const flight = { active: false, u: 0, D: 0.6, p0: V(), c: V(), p1: V(), vel: V(), at: V(), mode: 'curve', outcome: null, resolved: false, spin: V(), held: false, by: 'us', free: 0, stuck: false };
   const shot = { B0: V(), dir: V(), right: V(), R: V(), start: V(), ctrl: V(), yaw: 0 };
   // What the screen is told. A handler that throws (the engine refusing an input, a screen that
   // is going away) must not take the frame down with it: the scene carries on and ends the
@@ -675,7 +867,7 @@ export function createMatch(env) {
   }
   function resetScene() {
     flight.active = false; flight.held = false; flight.resolved = false; trailPts.length = 0; trailFade = 1;
-    slowTimer = 0; worldScale = 1; reticle.visible = false; ballMark.visible = false; cue.material.opacity = 0; net.amp = 0; net.vel = 0;
+    slowTimer = 0; worldScale = 1; reticle.visible = false; ballMark.visible = false; cue.material.opacity = 0; netFree(); if (cut.v > 0.5) NET.reset();   // (behind a cut the net hangs straight again; the next ball of a drill comes without one, and there it swings on)
     ball.rotation.set(0, 0, 0); D.active = false; P.active = false; S.star = null; S.stride = null; gauge.on = false;
     mates.forEach((x) => { x.m.visible = false; x.feet.reset(); }); mateRings.forEach((r) => (r.visible = false)); markRing.visible = false;
     wall.forEach((x) => (x.m.visible = false)); S.wall = false; S.passFrom = null;
@@ -1069,7 +1261,7 @@ export function createMatch(env) {
     flight.outcome = outcome; flight.q = q; flight.by = by; flight.power = power;
     const dist = from.distanceTo(V(target.x, target.y, GOAL_Z));
     const D = lerp(0.95, 0.5, clamp(power, 0, 1)) * (q === 'weak' ? 1.15 : 1) * (dist / 7.5) ** 0.8;
-    flight.D = D; flight.u = 0; flight.mode = 'curve'; flight.resolved = false; flight.held = false; flight.through = false; flight.grab = 0;
+    flight.D = D; flight.u = 0; flight.mode = 'curve'; flight.resolved = false; flight.held = false; flight.through = false; flight.grab = 0; flight.free = 0; flight.stuck = false; netFree();
     flight.p0.copy(from); flight.p1.set(target.x, target.y, GOAL_Z);
     // a drawn shot bends the way the stroke bowed; otherwise a little either way
     // target practice: the bend is for show, so it is a small one. A ball that swings across a ring and lands beside it reads as a hit
@@ -1104,8 +1296,8 @@ export function createMatch(env) {
   function resolve(kind) {
     if (flight.resolved) return; flight.resolved = true; trailFade = 0.999;
     if (S.phase === 'replay') { // the same goal again: only the net and the ball, no second result
-      net.x = ballHolder.position.x; net.y = ballHolder.position.y; net.vel = 2.6; sfx('net', 0.6);
-      later(0.5, done);
+      sfx('net', 0.6);
+      later(0.9, done);   // long enough to see the net give and the ball start to drop
       return;
     }
     const by = flight.by, ours = by !== 'them';
@@ -1113,7 +1305,7 @@ export function createMatch(env) {
     setPhase('resolved');
     emit('result', { kind, by, q: flight.q, central: !!S.central, perfect: !!S.perfect });
     if (S.drill) { // a drill ball: no crowd, no celebration, the next ball is waiting
-      if (goal) { net.x = ballHolder.position.x; net.y = ballHolder.position.y; net.vel = 2.2; sfx('net', 0.5); }
+      if (goal) sfx('net', 0.5);
       else if (kind === 'post') { sfx('post'); shake = reduced ? 0 : 0.08; }
       later(goal ? 0.4 : 0.6, done);
       return;
@@ -1126,7 +1318,7 @@ export function createMatch(env) {
     const b = ballHolder.position, kp = keeper.b.Hips.getWorldPosition(V());
     const room = Math.max(3.8, GOAL_Z - (flight.p0.z + 2.0)), close = by === 'us';
     if (goal) {
-      net.x = b.x; net.y = b.y; net.vel = 2.6; sfx('net');
+      sfx('net'); if (slowTimer > 0) slowTimer = Math.max(slowTimer, 0.16);   // (and a moment more: the net gives, in slow motion)
       if (close) {
         const bx = clamp(b.x, -GW / 2, GW / 2), sep = kp.x - bx, back = Math.min(room, fitDist(Math.abs(sep) / 2 + 1.0, 4.8, 9.5));
         const half = Math.max(0.3, back / fitDist(1, 0, 1e9) - 0.8), mx = Math.abs(sep) / 2 <= half ? bx + sep / 2 : bx + Math.sign(sep) * half;
@@ -1174,11 +1366,13 @@ export function createMatch(env) {
     keeper.reset(...S.keeperAt);
     flight.active = true; flight.mode = 'curve'; flight.resolved = false; flight.held = false; flight.grab = 0;
     flight.u = clamp(flight.keeper.wait / flight.D, 0, 0.6);
-    bez(flight.u, ballHolder.position); trailPts.length = 0; trailFade = 1; net.amp = 0; net.vel = 0;
+    flight.free = 0; flight.stuck = false; netFree(); NET.reset();
+    bez(flight.u, ballHolder.position); trailPts.length = 0; trailFade = 1;
     keeperGo();
     // from the side the ball is not going to, so it comes across the picture into the far side of the net
     const side = flight.p1.x > 0.2 ? -1 : 1;
     camTo(V(side * 5.2, 1.5, GOAL_Z - 3.9), V(flight.p1.x * 0.3 - side * 0.4, 1.1, GOAL_Z - 0.1), 2);
+    S.replay = { side, look: camTarget.look.clone() };
     snapCam(); snapFov(46); shake = 0;
     later(6, done);   // whatever happens in it, the replay ends
   }
@@ -1877,6 +2071,7 @@ export function createMatch(env) {
     if (!(S.drill && S.drill.targets)) later(flight.keeper.wait, keeperGo, true);
   }
   function updateBall(dt, rdt) {
+    NB.near = false; NB.touch = 0; NB.inside = false;
     if (!flight.active) return;
     const pos = ballHolder.position;
     if (flight.held) { // in his hands: gathered in over a moment, not snapped there
@@ -1902,33 +2097,49 @@ export function createMatch(env) {
         else if (flight.outcome === 'miss') resolve('miss');
       }
     } else {
-      flight.free = (flight.free || 0) + dt;
-      flight.vel.y -= 9.8 * dt; pos.addScaledVector(flight.vel, dt);
-      // target practice: from the targets to the net the ball stays on the camera's line through
-      // the point where it crossed their plane, and the net holds it there. Seen from behind the
-      // shooter, a ball flying on into the goal, or dropping down the net, would be drawn across
-      // a ring it had missed.
-      if (flight.through) {
-        if (flight.resolved) { pos.z = flight.at.z; flight.spin.multiplyScalar(0.8); }
-        const cam = camera.position, k = (pos.z - cam.z) / (flight.p1.z - cam.z);
-        const x = cam.x + (flight.p1.x - cam.x) * k, y = cam.y + (flight.p1.y - cam.y) * k;
-        const inside = Math.abs(x) <= GW / 2 - BALL_R && y >= BALL_R && y <= GH - BALL_R;
-        flight.vel.x = 0; flight.vel.y = 0;
-        if (inside) { pos.x = x; pos.y = y; flight.at.copy(pos); }
-        else { pos.copy(flight.at); flight.vel.z = 0; resolve('goal'); }   // the side or the roof of the net
+      flight.free += dt;
+      // (short steps: the ball does 0.3 m in a frame, and the net it runs into is soft)
+      const steps = Math.max(1, Math.ceil(dt * 120)), h = dt / steps, vel = flight.vel;
+      for (let i = 0; i < steps; i++) {
+        vel.y -= 9.8 * h; pos.addScaledVector(vel, h);
+        netBall(pos, vel, h);
+        // target practice: from the targets to the net the ball stays on the camera's line through
+        // the point where it crossed their plane, and the net holds it there. Seen from behind the
+        // shooter, a ball flying on into the goal, or dropping down the net, would be drawn across
+        // a ring it had missed.
+        if (flight.through) {
+          vel.x = 0; vel.y = 0;
+          if (!flight.stuck) {
+            const cam = camera.position, k = (pos.z - cam.z) / (flight.p1.z - cam.z);
+            const x = cam.x + (flight.p1.x - cam.x) * k, y = cam.y + (flight.p1.y - cam.y) * k;
+            if (Math.abs(x) <= GW / 2 - BALL_R && y >= BALL_R && y <= GH - BALL_R) {
+              pos.x = x; pos.y = y; flight.at.copy(pos);
+              // the back of the net has given and brought it back: it stays where the mesh hangs
+              if (flight.resolved && vel.z <= 0 && pos.z <= GOAL_Z + GD - BALL_R) flight.stuck = true;
+            } else { // the side or the roof of the net: it stops there, and that panel takes the blow
+              const f = Math.abs(x) > GW / 2 - BALL_R ? (x > 0 ? 1 : 2) : y > GH - BALL_R ? 3 : -1;
+              if (f >= 0) NET.kick(f, flight.at, Math.abs(vel.z) * 0.6);
+              flight.stuck = true; resolve('goal');
+            }
+          }
+          if (flight.stuck) { pos.copy(flight.at); vel.z = 0; flight.spin.multiplyScalar(Math.exp(-13 * h)); }
+        }
+        if (pos.y < BALL_R) { // a bounce scrubs speed; a rolling ball only slows a little
+          pos.y = BALL_R; const impact = -vel.y;
+          if (impact > 0.4) { vel.y = impact * 0.45; vel.x *= 0.85; vel.z *= 0.85; }
+          else { vel.y = 0; const f = Math.exp(-0.9 * h); vel.x *= f; vel.z *= f; }
+        }
       }
-      // a beaten keeper lies in the net: the ball rolls round him, never through
+      // a beaten keeper lies in the net: the ball rolls round him, never through (and the net still holds it)
       const pushed = keeper.pushOut(pos, BALL_R);
-      if (pushed) { const into = flight.vel.dot(pushed); if (into < 0) flight.vel.addScaledVector(pushed, -into * 1.4); flight.vel.multiplyScalar(0.7); }
-      // a goal is a goal once the ball is in the net, and also if something in there (the keeper on the turf) has kept it off the back of it
-      if (flight.outcome === 'goal' && !flight.resolved && (pos.z >= GOAL_Z + GD - 0.2 || flight.free > 0.6)) { if (pos.z >= GOAL_Z + GD - 0.2) { pos.z = GOAL_Z + GD - 0.2; flight.vel.z *= -0.15; flight.vel.x *= 0.3; flight.vel.y *= 0.3; } resolve('goal'); }
-      if (flight.outcome === 'goal' && flight.resolved) pos.z = Math.min(pos.z, GOAL_Z + GD - 0.15);
-      if (pos.z > GOAL_Z + 3.5) { pos.z = GOAL_Z + 3.5; flight.vel.z *= -0.2; }
-      if (pos.y < BALL_R) { // a bounce scrubs speed; a rolling ball only slows a little
-        pos.y = BALL_R; const impact = -flight.vel.y;
-        if (impact > 0.4) { flight.vel.y = impact * 0.45; flight.vel.x *= 0.85; flight.vel.z *= 0.85; }
-        else { flight.vel.y = 0; const f = Math.exp(-0.9 * dt); flight.vel.x *= f; flight.vel.z *= f; }
+      if (pushed) { const into = vel.dot(pushed); if (into < 0) vel.addScaledVector(pushed, -into * 1.4); vel.multiplyScalar(0.7); netBall(pos, vel, 0); if (pos.y < BALL_R) pos.y = BALL_R; }
+      if (NB.touch > 0) flight.spin.multiplyScalar(Math.exp(-9 * dt));   // the mesh takes the spin off it
+      // a goal is a goal once the ball is in the net, and also if something in there (the keeper on the turf) has kept it off the mesh
+      if (flight.outcome === 'goal' && !flight.resolved) {
+        if (slowTimer > 0 && vel.z > 1) slowTimer = Math.max(slowTimer, 0.1);   // the slow motion it came in with lasts until the net has taken it
+        if (NB.inside || flight.free > 0.35) resolve('goal');
       }
+      if (pos.z > GOAL_Z + 3.5) { pos.z = GOAL_Z + 3.5; vel.z *= -0.2; }
     }
     ball.rotation.x += flight.spin.x * dt * (flight.mode === 'curve' ? 1 : 0.3); ball.rotation.y += flight.spin.y * dt;
     if ((S.phase === 'flight' || D.shooting || (P.active && S.phase === 'passing')) && !flight.resolved) {
@@ -1959,12 +2170,15 @@ export function createMatch(env) {
         camTarget.k = 4.2;
       }
     }
-    trailPts.unshift(pos.clone()); if (trailPts.length > TRAIL) trailPts.pop();
+    // (each point of the streak knows how fast the ball was there: a ball the net has all but stopped would have the points of a second lying on top of each other, adding up to a white blaze over it)
+    const tp = pos.clone(); tp.w = trailPts[0] && dt > 1e-5 ? clamp(tp.distanceTo(trailPts[0]) / dt / 6, 0, 1) : 1;
+    trailPts.unshift(tp); if (trailPts.length > TRAIL) trailPts.pop();
   }
   function updateTrail(dt) {
     if (trailFade < 1) trailFade = Math.max(0, trailFade - dt * 1.6);
-    const lit = flight.active && (flight.mode === 'curve' || trailFade < 1);
-    trail.forEach((s, i) => { const p = trailPts[i]; if (!p || !lit) { s.material.opacity = 0; return; } s.position.copy(p); const k = 1 - i / TRAIL; s.scale.setScalar(0.32 * k + 0.05); s.material.opacity = 0.55 * k * (flight.resolved ? trailFade : 1); });
+    // it follows the ball until the outcome (through the goal mouth too), then fades; and it is never brighter than the ball is fast right now
+    const lit = flight.active && (!flight.resolved || trailFade < 1), live = trailPts[0] ? trailPts[0].w : 0;
+    trail.forEach((s, i) => { const p = trailPts[i]; if (!p || !lit) { s.material.opacity = 0; return; } s.position.copy(p); const k = 1 - i / TRAIL; s.scale.setScalar(0.32 * k + 0.05); s.material.opacity = 0.55 * k * Math.min(p.w, live) * (flight.resolved ? trailFade : 1); });
   }
 
   // -------------------------------------------------------------- loop
@@ -2075,6 +2289,12 @@ export function createMatch(env) {
     ballShadow.position.set(ballHolder.position.x, 0.005, ballHolder.position.z); ballShadow.material.opacity = 0.4 / (1 + ballHolder.position.y * 1.5);
 
     if (S.phase === 'celebrate') celebrateCam(time);
+    // the replay turns with the ball as it goes in: the net taking it is the picture (the back of the net was outside it)
+    if (S.phase === 'replay' && S.replay && flight.active) {
+      const b = ballHolder.position, r = S.replay, t = smooth(GOAL_Z - 1.0, GOAL_Z + 0.6, b.z);
+      camTarget.look.set(lerp(r.look.x, b.x * 0.6 - r.side * 0.15, t), lerp(r.look.y, clamp(b.y, 0.6, 1.5), t * 0.6), lerp(r.look.z, GOAL_Z + 0.95, t));
+      camTarget.k = 5;
+    }
     if (S.phase === 'aim' || S.phase === 'runup' || S.phase === 'kick') { fovTarget = 46; const c = shotCam(); camTarget.pos.copy(c.pos).add(tmp.set(Math.sin(time * 0.5) * 0.05, Math.sin(time * 0.8) * 0.02, 0)); camTarget.look.copy(c.look); camTarget.k = 2.6; if (!S.swipe) camTarget.look.add(tmp.set((aim.x - shot.B0.x * 0.25) * 0.12, (aim.y - 1.1) * 0.08, 0)); }
     if (S.phase === 'menu') { const a = time * 0.12; camTarget.pos.set(Math.sin(a) * 9, 3.2, GOAL_Z - Math.cos(a) * 9 + 1); camTarget.look.set(0, 1, GOAL_Z - 2); camTarget.k = 1; }
     if (S.phase === 'defend' || S.phase === 'defend-intro') fovTarget = 50;

@@ -263,7 +263,7 @@ export const tr = {
   'm3.hint.swipePass': 'Halka beyazken boştakine kaydır',
   'm3.hint.swipeSlide': 'Omuz düşünce o yöne kaydır',
   'm3.hint.replay': 'Geçmek için dokun',
-  'm3.replay': 'Tekrar',
+  'm3.replay': 'TEKRAR',
   'm3.coach.shotLate': 'Süre doldu, vuruş zayıf kaldı. Daha erken çek, oğlum.',
   'm3.shoot': 'ŞUT',
   'm3.shootA11y': 'Şut: basılı tut, beyaz bölgede bırak',
