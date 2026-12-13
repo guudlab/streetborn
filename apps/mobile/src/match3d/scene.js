@@ -545,7 +545,10 @@ export function createMatch(env) {
       return t > 0 ? d / t : 3;
     };
     const touch = sam.reduce((b, s) => (s.R.z > b.R.z ? s : b));
-    return { dur: c.duration, ground: (push('R') + push('L')) / 2, touchT: touch.t, toe: touch.R.clone() };
+    // (a clip whose boots do not travel must not root him to the spot: he runs at this speed, and a striker
+    // who cannot run never reaches the ball)
+    const ground = (push('R') + push('L')) / 2;
+    return { dur: c.duration, ground: ground > 0.5 ? ground : 3, touchT: touch.t, toe: touch.R.clone() };
   }
   const heroGround = new GroundClamp(heroM);       // skin never under the turf
   const heroFeet = new FootLock(R.street);         // planted boots do not skate
