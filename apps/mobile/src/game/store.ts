@@ -783,6 +783,12 @@ export const useGame = create<GameState>()((set, get) => ({
 
   play(input) {
     const m = get().match!;
+    // One answer per moment. A second one (a double tap, a message of the 3D scene that
+    // arrives late, a slide after the moment was counted as let go) changes nothing and gets
+    // the outcome that stands: two inputs for one moment are refused when the match is sent,
+    // and the whole match was lost with them.
+    const had = m.outcomes[input.chance];
+    if (had) return had;
     const outcome = playChance(m.setup, m.plan, input);
     const outcomes = m.outcomes.slice();
     outcomes[input.chance] = outcome;

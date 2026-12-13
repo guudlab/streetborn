@@ -11,7 +11,9 @@ import type { MatchEnv, MatchScene, ScenePhase } from './scene.d.ts';
 // both platforms' web views have, so it is the very scene the browser runs, bundled by
 // scripts/build-match-webview.mjs. The app keeps the HUD, the engine and the sound: it
 // sends the models once, then forwards the scene calls and receives its events.
-// What the screen reads synchronously (phase, aim, ring timing) is streamed back.
+// A message takes a frame or more each way, so the screen reads nothing back from the
+// scene: the scene reads the player's answer itself and reports it (`swipe`), and the phase
+// here is the last one it reported.
 
 export const hasNativeScene = true;
 
@@ -21,8 +23,8 @@ function createBridge(inject: (js: string) => void, onFail: (e: unknown) => void
   let hello = false;
   let stage = 'page';
   const queue: ToWebView[] = [];
-  const state = { phase: 'menu' as ScenePhase, aim: { aim: 0, lift: 0 }, timing: 0 };
-  let env: Pick<MatchEnv, 'on' | 'sfx'> | null = null;
+  let phase: ScenePhase = 'menu';
+  let env: Pick<MatchEnv, 'on' | 'sfx' | 'buzz'> | null = null;
   let progress: (p: number) => void = () => {};
   let ready: { resolve(): void; reject(e: unknown): void } | null = null;
 
@@ -36,16 +38,15 @@ function createBridge(inject: (js: string) => void, onFail: (e: unknown) => void
       case 'progress': stage = `parse ${Math.round(m.p * 100)}%`; progress(0.5 + m.p / 2); break;
       case 'ready': ready?.resolve(); ready = null; break;
       case 'error': console.warn('3D match (webview):', m.message); if (ready) { ready.reject(new Error(m.message)); ready = null; } else onFail(new Error(m.message)); break;
-      case 'state':
-        if (m.phase) state.phase = m.phase as ScenePhase;
-        if (m.aim) state.aim = m.aim;
-        if (m.timing !== undefined) state.timing = m.timing;
-        break;
+      // The match carried on from it (and says `failed` itself when it cannot).
+      case 'log': console.warn('3D match (webview):', m.message); break;
       case 'ev': {
-        if (m.name === 'phase') state.phase = m.a[0] as ScenePhase;
+        if (m.name === 'phase') phase = m.a[0] as ScenePhase;
         // JSON turns an omitted gain (undefined) into null
         if (m.name === 'sfx') { (env?.sfx as (...a: unknown[]) => void)?.(...m.a.map(x => x ?? undefined)); break; }
-        (env?.on[m.name] as ((...a: unknown[]) => void) | undefined)?.(...m.a);
+        if (m.name === 'buzz') { env?.buzz?.(m.a[0] as number | number[]); break; }
+        // A handler of the screen that throws must not take the bridge (and every later event) with it.
+        try { (env?.on[m.name] as ((...a: unknown[]) => void) | undefined)?.(...m.a); } catch (e) { console.warn(`3D match: on.${m.name} failed`, e); }
         break;
       }
     }
@@ -53,11 +54,13 @@ function createBridge(inject: (js: string) => void, onFail: (e: unknown) => void
 
   const scene: MatchScene = {
     start: (m) => call('start', m),
-    phase: () => state.phase,
-    aim: () => state.aim,
+    phase: () => phase,
+    // (not streamed back: the scene's answer carries its own aim and timing)
+    aim: () => ({ aim: 0, lift: 0 }),
     setCharging: (v) => call('setCharging', v),
+    act: (a) => call('act', a),
     shoot: (s) => call('shoot', s),
-    timing: () => state.timing,
+    timing: () => 0,
     tackle: (side, timing, outcome) => call('tackle', side, timing, outcome),
     passTo: (side, outcome) => call('passTo', side, outcome),
     drill: (c) => call('drill', c),
@@ -74,6 +77,7 @@ function createBridge(inject: (js: string) => void, onFail: (e: unknown) => void
   const bridge: SceneBridge = {
     async start(cfg: MatchConfig, files, onProgress, e) {
       env = e;
+      cfg = { ...cfg, buzz: !!e.buzz };
       progress = onProgress;
       const done = new Promise<void>((resolve, reject) => {
         ready = { resolve, reject };

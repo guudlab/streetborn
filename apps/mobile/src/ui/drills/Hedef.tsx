@@ -14,9 +14,10 @@ import type { DrillGameHandle, DrillGameProps } from './common.tsx';
 import { Saha3D, type PitchEvents } from './Saha3D.tsx';
 
 // Hedef şut (shooting): ten balls at the rings hanging in the goal, on the 3D training
-// pitch. The stroke is the match's shot (direction aims, length lifts, speed is power), so
-// what the hand learns here is what it needs in a match. Hits in a row are a combo; from
-// the third the player is on fire and new rings are gold. Rules: hedef* in packages/economy.
+// pitch. The stroke is the match's shot (direction aims, length lifts, letting go while the
+// gauge over the goal is white is the clean strike), so what the hand learns here is what
+// it needs in a match. Hits in a row are a combo; from the third the player is on fire and
+// new rings are gold. Rules: hedef* in packages/economy.
 
 /** Where each ball is struck from, in turn: straight on, then from either side. */
 const SPOTS = ['center', 'right', 'left'] as const;
@@ -36,7 +37,6 @@ export const Hedef = forwardRef<DrillGameHandle, DrillGameProps>(function Hedef(
   const landing = useRef<{ text: string; tone: Tone; sound: 'can_hit' | 'unlock' | 'error' | null } | null>(null);
   const [hud, setHud] = useState({ combo: 0, balls: HEDEF_BALLS });
   const [flash, setFlash] = useState<{ text: string; tone: Tone; id: number } | null>(null);
-  const [time, setTime] = useState(1);
   const [drawing, setDrawing] = useState(false);
   const done = useRef(false);
 
@@ -57,7 +57,6 @@ export const Hedef = forwardRef<DrillGameHandle, DrillGameProps>(function Hedef(
   const events = useRef<PitchEvents>({});
   events.current = {
     phase: (p) => setDrawing(p === 'aim'),
-    ring: setTime,
     swipe: (s: SceneSwipe) => {
       const sc = scene.current;
       if (s.kind !== 'shot' || !sc || done.current) return;
@@ -127,16 +126,11 @@ export const Hedef = forwardRef<DrillGameHandle, DrillGameProps>(function Hedef(
           </Pop>
         </View>
       )}
-      {/* While the stroke is being drawn: the hint (first ball) and the time left. */}
-      {running && ready && drawing && (
-        <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, bottom: 20, alignItems: 'center', gap: 8 }}>
-          {hud.balls === HEDEF_BALLS && (
-            <View style={{ backgroundColor: 'rgba(13,13,13,.7)', borderRadius: 999, paddingVertical: 6, paddingHorizontal: 14 }}>
-              <T w={600} size={14}>{t('talim.hint.sut')}</T>
-            </View>
-          )}
-          <View style={{ width: 180, height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,.18)', overflow: 'hidden' }}>
-            <View style={{ width: `${Math.round(time * 100)}%`, height: '100%', backgroundColor: time < 0.25 ? colors.bad : colors.l600 }} />
+      {/* The first ball: the hint, while the stroke is being drawn. (The time is the gauge over the goal, drawn by the scene.) */}
+      {running && ready && drawing && hud.balls === HEDEF_BALLS && (
+        <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, bottom: 20, alignItems: 'center' }}>
+          <View style={{ backgroundColor: 'rgba(13,13,13,.7)', borderRadius: 999, paddingVertical: 6, paddingHorizontal: 14 }}>
+            <T w={600} size={14}>{t('talim.hint.sut')}</T>
           </View>
         </View>
       )}

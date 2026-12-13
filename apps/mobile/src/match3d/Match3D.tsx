@@ -2,7 +2,7 @@ import { skippedDefense, TIMED_WINDOW, TIMING_TARGET, type ChanceOutcome, type M
 import { BlurView } from 'expo-blur';
 import { Redirect, router } from 'expo-router';
 import type React from 'react';
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, Platform, Pressable, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -17,7 +17,7 @@ import { colors } from '../theme.ts';
 import { AssistToggle } from '../ui/AssistToggle.tsx';
 import { HowTo } from '../ui/drills/HowTo.tsx';
 import { Icon } from '../ui/Icon.tsx';
-import { Caps, Cta, Ghost, H3, T, wait } from '../ui/kit.tsx';
+import { buzz, Caps, Cta, Ghost, H3, T } from '../ui/kit.tsx';
 import { kitTinter, loadMatchScene, loadModel } from '../ui/Model3D.tsx';
 import { closeSheet, openSheet, SheetText, toast, useOverlay } from '../ui/overlay.tsx';
 import { Commentary, feedLine, type FeedLine } from '../ui/live/Commentary.tsx';
@@ -35,9 +35,13 @@ import type { DefenseGrade, Gltf, MatchEnv, MatchScene, SceneMoment, SceneResult
 // The 3D match screen (web, and iOS/Android through a WebView). The scene (scene.js) acts each moment out; this screen
 // owns the HUD and the engine: it sends the player's input to the engine through the
 // store, then tells the scene the outcome. The scene never decides anything.
-// Controls: every moment is one stroke of the finger on the pitch (the scene reads it and
-// reports a `swipe`): a shot is drawn toward the goal, a pass or a slide to one side. The
-// buttons stay for the assisted shot, for screen readers and for the keyboard on the web.
+// Controls: every moment is one stroke of the finger on the pitch: a shot is drawn toward
+// the goal, a pass or a slide to one side. The buttons stay for the assisted shot, for
+// screen readers and for the keyboard on the web.
+// One way in: whatever the player did (a stroke, a button, a key), the scene reads it, with
+// its own aim and timing at that instant, and reports it once as a `swipe`. Only that reaches
+// the engine. (The buttons used to read the scene's phase and timing from here; on a phone
+// those are a WebView bridge behind, so answers were dropped or sent twice.)
 
 const MODELS = {
   keeper: require('../../assets/models/mac/keeper.glb'),
@@ -91,6 +95,15 @@ function mineLine(o: ChanceOutcome | null, mo: Moment, mate: string, shown: Show
   return feedLine(mo.minute, myLine(o, mo, mate, shown ?? undefined), good ? 'me' : conceded ? 'them' : 'info', good ? 'star' : conceded ? 'ball' : 'x');
 }
 
+/**
+ * What the scene wants the hand to feel (ms, or a pattern), as the phone's own haptics: the
+ * WebView cannot vibrate an iPhone. A long pattern is a goal, a short one a block or a post.
+ */
+function feel(ms: number | number[]) {
+  if (Array.isArray(ms)) buzz(Math.max(...ms) >= 50 ? 'success' : 'medium');
+  else buzz(ms >= 25 ? 'medium' : 'light');
+}
+
 interface Pop { text: string; tone: Tone; id: number }
 /** What the scene showed for the player's shot. */
 type Shown = 'goal' | 'save' | 'post' | 'miss';
@@ -106,8 +119,6 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
   const host = useRef<React.ComponentRef<typeof View>>(null);
   const scene = useRef<MatchScene | null>(null);
   const shootRing = useRef<RingHandle>(null);
-  const sideRing = useRef<RingHandle>(null);
-  const timeBar = useRef<BarHandle>(null);
   const reader = useScreenReader();
   const readerRef = useRef(reader);
   readerRef.current = reader;
@@ -115,14 +126,17 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
   const lateShot = useRef(false);
   const leftRing = useRef<RingHandle>(null);
   const rightRing = useRef<RingHandle>(null);
-  // The moment the player already acted in: one input per moment, however fast the taps.
-  const acted = useRef(-1);
+  // The moment the scene is acting out, from startScene() until its `done`: what an event of the scene belongs to.
+  const playing = useRef<{ i: number; kind: SceneMoment['kind'] } | null>(null);
   const lastTiming = useRef(0);
   const lastSide = useRef<Side | null>(null);
+  const latePass = useRef(false);
   const lastShown = useRef<Shown | null>(null);
   const leaving = useRef(false);
   // The whistle went (or the player simulated the rest): no more moments or inputs.
   const ended = useRef(false);
+  // A pick screen (decision, half-time) takes one pick: a second tap before it is gone must not move the match on twice.
+  const picking = useRef(false);
 
   const [progress, setProgress] = useState(0);
   const [ready, setReady] = useState(false);
@@ -130,6 +144,8 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
   const [aimed, setAimed] = useState(false);
   const [dots, setDots] = useState<Dot[]>([]);
   const [banner, setBanner] = useState<{ text: string; def: boolean; id: number } | null>(null);
+  // The banner's opacity: the row of dots fades out under it and comes back.
+  const bannerA = useRef(new Animated.Value(0)).current;
   const [coach, setCoach] = useState<{ text: string; id: number } | null>(null);
   const [big, setBig] = useState<Pop | null>(null);
   const [grade, setGrade] = useState<Pop | null>(null);
@@ -192,7 +208,8 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
     }
     sc.setPaused(false);
     setPlayKind(kind);
-    acted.current = -1; lastSide.current = null; lastTiming.current = 0; lastShown.current = null; lateShot.current = false;
+    playing.current = { i: m.i, kind };
+    lastSide.current = null; lastTiming.current = 0; lastShown.current = null; lateShot.current = false; latePass.current = false;
     setAimed(false); setNudge(false);
     setBanner({ text: t(BANNER[mo.kind], { minute: mo.minute }), def: kind === 'defense', id: Date.now() });
     const shots = m.plan.moments.slice(0, m.i).filter(x => x.kind === 'shot').length;
@@ -217,6 +234,7 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
     const mo = m.plan.moments[m.i]!;
     if (mo.kind === 'halftime' || mo.kind === 'decision') {
       scene.current.setPaused(true);
+      picking.current = true;
       setPickMode(mo.kind);
       return;
     }
@@ -225,9 +243,11 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
 
   /** After a moment: its line in the feed, then the commentary runs on to the next one (or to full time). */
   const next = useCallback(() => {
-    if (ended.current) return;
-    const m = useGame.getState().match!;
-    const mo = m.plan.moments[m.i]!;
+    playing.current = null;
+    const m = useGame.getState().match;
+    if (ended.current || !m) return;
+    const mo = m.plan.moments[m.i];
+    if (!mo) return;
     if (mo.kind !== 'halftime') addLine(mineLine(m.outcomes[m.i] ?? null, mo, mateName(lastSide.current ?? mo.openSide ?? 'left'), lastShown.current));
     const n = useGame.getState().advance();
     setPlayKind(null);
@@ -247,6 +267,8 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
   }, [addLine, begin, finish]);
 
   const decide = useCallback((kind: 'shot' | 'pass') => {
+    if (!picking.current) return;
+    picking.current = false;
     markHint('liveDecide');
     setPickMode(null);
     startScene(kind);
@@ -254,7 +276,8 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
 
   const halftime = useCallback((tactic: Tactic | null) => {
     const m = useGame.getState().match;
-    if (!m) return;
+    if (!m || !picking.current) return;
+    picking.current = false;
     if (tactic) useGame.getState().play({ chance: m.i, tactic });
     setPickMode(null);
     addLine(feedLine(45, t('live.halftime'), 'info', 'whistle'));
@@ -271,7 +294,8 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
       say(Math.abs(lastTiming.current - TIMING_TARGET) <= TIMED_WINDOW ? 'm3.coach.stoppedTimed' : 'm3.coach.stoppedLucky');
     } else if (r.kind === 'lost') {
       pop('m3.big.lost', 'red'); mark(i, 'bad');
-      if (r.marked) say('m3.coach.passMarked', { name: mateName(lastSide.current ?? 'left') });
+      if (latePass.current) say('m3.coach.passLate');
+      else if (r.marked) say('m3.coach.passMarked', { name: mateName(lastSide.current ?? 'left') });
       else say('m3.coach.passLost');
     } else if (r.by === 'mate') {
       pop('m3.big.assist', 'lime'); mark(i, 'good'); duckMusic(2000);
@@ -280,9 +304,9 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
       lastShown.current = r.kind;
       mark(i, r.kind === 'goal' ? 'good' : 'bad');
       if (r.kind === 'goal') { pop('m3.big.goal', 'lime'); duckMusic(2400); say(r.perfect ? 'm3.coach.goalPerfect' : 'm3.coach.goal'); }
-      else if (r.kind === 'save') { pop('m3.big.save', 'white'); say(lateShot.current ? 'm3.coach.shotLate' : r.central ? 'm3.coach.saveCentral' : 'm3.coach.saveTiming'); }
+      else if (r.kind === 'save') { pop('m3.big.save', 'white'); say(lateShot.current ? 'm3.coach.shotLate' : r.central ? 'm3.coach.saveCentral' : r.q === 'perfect' ? 'm3.coach.saveKeeper' : 'm3.coach.saveTiming'); }
       else if (r.kind === 'post') { pop('m3.big.post', 'white'); say('m3.coach.post'); }
-      else { pop('m3.big.miss', 'red'); say(r.q === 'over' ? 'm3.coach.missOver' : 'm3.coach.miss'); }
+      else { pop('m3.big.miss', 'red'); say(lateShot.current ? 'm3.coach.shotLate' : r.q === 'over' ? 'm3.coach.missOver' : 'm3.coach.miss'); }
       if (r.kind !== 'goal' && !useGame.getState().assisted && r.q !== 'perfect') setNudge(true);
     } else {
       // their forward got past: the engine already said whether he scores
@@ -342,18 +366,24 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
       const on: MatchEnv['on'] = {
         phase: setPhase,
         aimed: () => setAimed(true),
-        ring: (p) => { leftRing.current?.set(p); rightRing.current?.set(p); sideRing.current?.set(p); timeBar.current?.set(p); },
+        // (tap controls only: with strokes the scene draws the gauge itself)
+        ring: (p) => { leftRing.current?.set(p); rightRing.current?.set(p); },
         swipe: (s) => handlers.current.onSwipe(s),
         grade: (q: ShotGrade | DefenseGrade) => {
           const tone: Tone = q in SHOT_GRADE ? SHOT_GRADE[q as ShotGrade] : q === 'perfect' || q === 'timed' ? 'lime' : 'muted';
           setGrade({ text: t(`m3.grade.${q}` as Key), tone, id: Date.now() });
         },
         result: (r) => handlers.current.onResult(r),
-        skipped: () => { const m = useGame.getState().match; if (m) useGame.getState().skip(m.i); },
-        done: () => { handlers.current.next(); },
+        // (the store records it for a defense moment that has no answer yet, and for nothing else)
+        skipped: () => { const m = useGame.getState().match, cur = playing.current; if (m && cur && cur.i === m.i && cur.kind === 'defense') useGame.getState().skip(m.i); },
+        // Once per moment: an echo, or one from a moment the screen has left, must not move the match on.
+        done: () => { if (playing.current) handlers.current.next(); },
+        failed: (why) => { if (!cancelled) onFail(new Error(why)); },
       };
+      // The scene keeps its gauge clear of the rows up here (score, moments, the coach's line) and of the hint at the bottom.
+      const hud = { top: insets.top + 146, bottom: insets.bottom + 104 };
       if (native) {
-        sc = await bridge!.start({ keys: files.map(f => f[0]), tint, board, kit, away }, files, setProgress, { on, sfx: (id, gain) => sfx(id, gain) });
+        sc = await bridge!.start({ keys: files.map(f => f[0]), tint, board, kit, away, hud }, files, setProgress, { on, sfx: (id, gain) => sfx(id, gain), buzz: feel });
       } else {
         let n = 0;
         const [parsed, createMatch, tinter] = await Promise.all([
@@ -363,7 +393,7 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
         ]);
         if (cancelled) return;
         sc = createMatch({
-          host: el!, G: assembleG(Object.fromEntries(parsed)), board, kit, away,
+          host: el!, G: assembleG(Object.fromEntries(parsed)), board, kit, away, hud,
           tint: (root, t) => tinter(root, t === undefined ? tint : t),
           sfx: (id, gain) => sfx(id, gain),
           on,
@@ -383,77 +413,62 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
   const moment = match ? match.plan.moments[match.i] : undefined;
   const live = !!moment && finishing === 'no' && !between && !pickMode && !!playKind;
 
-  // --- inputs: each goes to the engine first, then the scene acts out the outcome
-  const shoot = useCallback((power: number, drawn?: Extract<SceneSwipe, { kind: 'shot' }>) => {
-    const m = useGame.getState().match, sc = scene.current;
-    if (!m || !sc || ended.current || sc.phase() !== 'aim' || acted.current === m.i) return;
-    acted.current = m.i;
-    sc.setCharging(false);
-    // A drawn shot carries its own aim and power; the button reads the aim the player tapped.
-    const helped = !drawn && useGame.getState().assisted;
-    const { aim, lift } = drawn ?? sc.aim();
-    lateShot.current = !!drawn?.late;
-    const o = useGame.getState().play({
-      chance: m.i,
-      shot: { aim, lift, ...(helped ? { power: TIMING_TARGET, assisted: true } : { power: Math.round(power * 1000) }) },
-    });
-    if (o.kind !== 'shot' && o.kind !== 'freekick' && o.kind !== 'penalty') return;
-    setNudge(false);
-    sc.shoot({ power: helped ? TIMING_TARGET / 1000 : power, outcome: o.outcome, x: o.x, y: o.y, perfect: !!o.perfect, assisted: helped, curl: drawn?.curl });
-  }, []);
-
-  const pass = useCallback((side: Side, at?: number) => {
-    const m = useGame.getState().match, sc = scene.current;
-    if (!m || !sc || ended.current || sc.phase() !== 'pass' || acted.current === m.i) return;
-    acted.current = m.i;
-    const timing = at ?? sc.timing();
-    lastSide.current = side; lastTiming.current = timing;
-    const o = useGame.getState().play({ chance: m.i, pass: side, timing });
-    if (o.kind !== 'pass') return;
-    sc.passTo(side, o.outcome);
-  }, []);
-
-  const slide = useCallback((side: Side, at?: number) => {
-    const m = useGame.getState().match, sc = scene.current;
-    if (!m || !sc || ended.current || sc.phase() !== 'defend' || acted.current === m.i) return;
-    acted.current = m.i;
-    const timing = at ?? sc.timing();
-    lastSide.current = side; lastTiming.current = timing;
-    const o = useGame.getState().play({ chance: m.i, defense: side, timing });
-    if (o.kind !== 'defense') return;
-    sc.tackle(side === 'right' ? 1 : -1, timing, o.outcome);
-  }, []);
-
+  // --- the player's answer: read by the scene, sent to the engine here, and the verdict goes back to the scene
   const kindRef = useRef(playKind);
   kindRef.current = playKind;
-  // The stroke the scene read: a drawn shot, or a side for the pass or the slide.
   handlers.current.onSwipe = (s) => {
-    if (s.kind === 'shot') shoot(s.power / 1000, s);
-    else if (s.kind !== 'side') return;
-    else if (kindRef.current === 'defense') slide(s.side, s.timing);
-    else if (kindRef.current === 'pass') pass(s.side, s.timing);
+    const m = useGame.getState().match, sc = scene.current, cur = playing.current;
+    if (!m || !sc || !cur || ended.current || cur.i !== m.i) return;
+    const mo = m.plan.moments[m.i];
+    if (!mo) return;
+    // The engine refuses what does not fit the moment. It must never get that far, and if it
+    // does the scene ends the moment on its own (no verdict): the match goes on either way.
+    try {
+      if (s.kind === 'shot') {
+        if (cur.kind !== 'shot' && cur.kind !== 'freekick' && cur.kind !== 'penalty') return;
+        lateShot.current = s.late;
+        const o = useGame.getState().play({
+          chance: m.i,
+          shot: { aim: s.aim, lift: s.lift, ...(s.assisted ? { power: TIMING_TARGET, assisted: true } : { power: s.power }) },
+        });
+        if (o.kind !== 'shot' && o.kind !== 'freekick' && o.kind !== 'penalty') return;
+        setNudge(false);
+        sc.shoot({ power: (s.assisted ? TIMING_TARGET : s.power) / 1000, outcome: o.outcome, x: o.x, y: o.y, perfect: !!o.perfect, assisted: !!s.assisted, curl: s.curl });
+      } else if (s.kind === 'side' && cur.kind === 'pass') {
+        lastSide.current = s.side; lastTiming.current = s.timing; latePass.current = !!s.late;
+        const o = useGame.getState().play({ chance: m.i, pass: s.side, timing: s.timing });
+        if (o.kind === 'pass') sc.passTo(s.side, o.outcome);
+      } else if (s.kind === 'side' && cur.kind === 'defense') {
+        lastSide.current = s.side; lastTiming.current = s.timing;
+        const o = useGame.getState().play({ chance: m.i, defense: s.side, timing: s.timing });
+        if (o.kind === 'defense') sc.tackle(s.side === 'right' ? 1 : -1, s.timing, o.outcome);
+      }
+    } catch (e) {
+      console.warn('match input refused', e);
+    }
   };
-  // Keyboard on the web: space charges the shot, arrows slide or pass.
+  // Keyboard on the web: space charges the shot (tap controls), arrows slide or pass.
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     const down = (e: KeyboardEvent) => {
       const k = kindRef.current;
       if (e.code === 'Space' && !e.repeat && (k === 'shot' || k === 'freekick' || k === 'penalty')) { e.preventDefault(); shootRing.current?.press(); }
-      if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
-        const side: Side = e.code === 'ArrowLeft' ? 'left' : 'right';
-        if (k === 'defense') slide(side); else if (k === 'pass') pass(side);
+      if ((e.code === 'ArrowLeft' || e.code === 'ArrowRight') && !e.repeat && (k === 'defense' || k === 'pass')) {
+        e.preventDefault();
+        scene.current?.act({ kind: 'side', side: e.code === 'ArrowLeft' ? 'left' : 'right' });
       }
     };
     const up = (e: KeyboardEvent) => { if (e.code === 'Space') shootRing.current?.release(); };
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
     return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); };
-  }, [pass, slide]);
+  }, []);
 
   // The assisted shot has its own controls (tap a corner, tap the button), so the switch sets the moment up again.
   const switchAssist = () => {
     const m = useGame.getState().match;
-    if (!m || !playKind || (phase !== 'aim' && phase !== 'intro') || acted.current === m.i) return;
+    // (not once the shot is on its way: the moment has its answer)
+    if (!m || !playKind || (phase !== 'aim' && phase !== 'intro') || m.outcomes[m.i]) return;
     setNudge(false);
     useGame.getState().setAssisted(!assisted);
     startScene(playKind);
@@ -533,7 +548,7 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
         </View>
 
         {m && (
-          <View pointerEvents="none" accessibilityLabel={t('match.momentA11y', { i: plays(m.plan.moments.slice(0, m.i + 1)), n: plays(m.plan.moments) })} style={{ flexDirection: 'row', justifyContent: 'center', gap: 8, marginTop: 10 }}>
+          <Animated.View pointerEvents="none" accessibilityLabel={t('match.momentA11y', { i: plays(m.plan.moments.slice(0, m.i + 1)), n: plays(m.plan.moments) })} style={{ flexDirection: 'row', justifyContent: 'center', gap: 8, marginTop: 10, opacity: bannerA.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }) }}>
             {m.plan.moments.map((mo, i) => {
               if (mo.kind === 'halftime') return null;
               const d = dots[i];
@@ -545,10 +560,11 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
                 }} />
               );
             })}
-          </View>
+          </Animated.View>
         )}
 
-        {banner && <Banner key={banner.id} text={banner.text} def={banner.def} />}
+        {/* The moment's name takes the place of the dots for a breath (it used to push the coach's line down into the picture). */}
+        {banner && <Banner key={banner.id} a={bannerA} text={banner.text} def={banner.def} top={insets.top + 54} />}
         {live && phase === 'replay' && (
           <View pointerEvents="none" style={{ alignSelf: 'center', marginTop: 12, paddingVertical: 7, paddingHorizontal: 14, borderRadius: 999, backgroundColor: 'rgba(13,13,13,.72)', borderWidth: 1, borderColor: 'rgba(255,255,255,.18)' }}>
             <T w={600} size={14}>{t('m3.replay')}</T>
@@ -568,20 +584,12 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
               <T w={600} size={13} color={colors.g200}>{hint}</T>
             </View>
           ) : null}
-          {live && ready && drawnShot && phase === 'aim' && <TimeBar ref={timeBar} />}
-          {live && ready && drawnSide && (phase === 'pass' || phase === 'defend') && (
-            <RingButton ref={sideRing} passive mode="tap" size={84} dark enabled label="" onFire={() => {}}>
-              <View style={{ flexDirection: 'row', gap: 6 }}>
-                <Icon name="back" size={20} color={colors.g100} />
-                <Icon name="chev" size={20} color={colors.g100} />
-              </View>
-            </RingButton>
-          )}
           {live && ready && shooting && !drawnShot && (
             <RingButton
               ref={shootRing} mode={assisted ? 'tap' : 'charge'} enabled={phase === 'aim'}
               label={assisted ? t('m3.shootAssistedA11y') : t('m3.shootA11y')}
-              onCharge={() => scene.current?.setCharging(true)} onFire={shoot}
+              onCharge={() => scene.current?.setCharging(true)}
+              onFire={(power) => scene.current?.act(assisted ? { kind: 'shot', power: TIMING_TARGET, assisted: true } : { kind: 'shot', power: Math.round(power * 1000) })}
             >
               <T w={700} size={24} color={colors.ink} style={{ fontStyle: 'italic' }}>{t('m3.shoot')}</T>
             </RingButton>
@@ -593,7 +601,7 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
                   key={side} ref={side === 'left' ? leftRing : rightRing} mode="tap" size={116} dark
                   enabled={phase === (playKind === 'defense' ? 'defend' : 'pass')}
                   label={playKind === 'defense' ? t(side === 'left' ? 'm3.leftA11y' : 'm3.rightA11y') : t('m3.passA11y', { name: sideMate(m?.names ?? [], moment, side) })}
-                  onFire={() => (playKind === 'defense' ? slide(side) : pass(side))}
+                  onFire={() => scene.current?.act({ kind: 'side', side })}
                 >
                   {playKind === 'defense' && <Icon name={side === 'left' ? 'back' : 'chev'} size={26} color={colors.g100} />}
                   <T w={600} size={17}>{playKind === 'defense' ? t(side === 'left' ? 'm3.left' : 'm3.right') : sideMate(m?.names ?? [], moment, side)}</T>
@@ -655,18 +663,6 @@ function useScreenReader() {
   return on;
 }
 
-interface BarHandle { set(p: number): void }
-/** The time left to draw a shot, 1 → 0. The scene sets it every frame. */
-const TimeBar = forwardRef<BarHandle>(function TimeBar(_props, ref) {
-  const [p, setP] = useState(1);
-  useImperativeHandle(ref, () => ({ set: setP }), []);
-  return (
-    <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ width: 200, height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,.22)', alignItems: 'center' }}>
-      <View style={{ width: 200 * p, height: 4, borderRadius: 2, backgroundColor: p < 0.3 ? colors.bad : colors.l600 }} />
-    </View>
-  );
-});
-
 function Loading({ progress }: { progress: number }) {
   return (
     <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', gap: 14, padding: 32, backgroundColor: colors.ink }}>
@@ -678,10 +674,11 @@ function Loading({ progress }: { progress: number }) {
   );
 }
 
-/** Fades in, holds, fades out. */
-function useFlash(holdMs: number) {
-  const a = useRef(new Animated.Value(0)).current;
+/** Fades in, holds, fades out. `shared`: a value that something else follows too. */
+function useFlash(holdMs: number, shared?: Animated.Value) {
+  const own = useRef(new Animated.Value(0)).current, a = shared ?? own;
   useEffect(() => {
+    a.setValue(0);
     const anim = Animated.sequence([
       Animated.timing(a, { toValue: 1, duration: 280, useNativeDriver: false }),
       Animated.delay(holdMs),
@@ -693,11 +690,12 @@ function useFlash(holdMs: number) {
   return a;
 }
 
-function Banner({ text, def }: { text: string; def: boolean }) {
-  const a = useFlash(1300);
+/** The moment's name, over the row of dots (which fades out under it: `a` is the screen's, shared with the dots). */
+function Banner({ a, text, def, top }: { a: Animated.Value; text: string; def: boolean; top: number }) {
+  useFlash(1300, a);
   return (
-    <Animated.View pointerEvents="none" style={{ alignSelf: 'center', marginTop: 12, opacity: a, transform: [{ translateY: a.interpolate({ inputRange: [0, 1], outputRange: [-6, 0] }) }] }}>
-      <View style={{ paddingVertical: 7, paddingHorizontal: 14, borderRadius: 999, backgroundColor: def ? colors.bad : colors.l600 }}>
+    <Animated.View pointerEvents="none" style={{ position: 'absolute', top, left: 0, right: 0, alignItems: 'center', opacity: a, transform: [{ translateY: a.interpolate({ inputRange: [0, 1], outputRange: [-6, 0] }) }] }}>
+      <View style={{ paddingVertical: 5, paddingHorizontal: 14, borderRadius: 999, backgroundColor: def ? colors.bad : colors.l600 }}>
         <T w={600} size={14} color={colors.ink}>{text}</T>
       </View>
     </Animated.View>
