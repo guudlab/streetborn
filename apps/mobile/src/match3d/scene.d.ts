@@ -11,7 +11,8 @@ export type ScenePhase =
   | 'pass-intro' | 'pass' | 'passing' | 'defend-intro' | 'defend' | 'tackle' | 'drill';
 
 export type ShotGrade = 'perfect' | 'good' | 'over' | 'weak';
-export type DefenseGrade = 'perfect' | 'timed' | 'early' | 'late';
+/** `wrong`: the slide went the other way from the forward. */
+export type DefenseGrade = 'perfect' | 'timed' | 'early' | 'late' | 'wrong';
 
 export type SceneResult =
   | { kind: 'goal' | 'save' | 'post' | 'miss'; by: 'us' | 'mate' | 'them'; q: ShotGrade; central: boolean; perfect: boolean }
@@ -19,14 +20,18 @@ export type SceneResult =
   | { kind: 'lost'; by: 'us'; marked: boolean };
 
 /**
- * A stroke the scene read (swipe controls). A shot comes in engine units: aim −1000..1000,
- * lift 0..1000 and power 0..1000 (the speed of the finger as it let go), with the bow of
+ * The player's answer to a moment, read by the scene: a stroke, or a button of the screen
+ * (act()). It is reported once per moment, at the instant it is read, and our player starts
+ * on it at once; the screen asks the engine and answers with shoot(), passTo() or tackle().
+ * A shot comes in engine units: aim −1000..1000, lift 0..1000 and power 0..1000 (where the
+ * gauge over the goal stood when the finger let go: 600..900 is the white), with the bow of
  * the stroke as the curl of the flight; `late` when the time ran out before the player let
- * go. A side is a pass or a slide, with the ring timing at that instant (0..1000).
+ * go; `assisted` for the assisted shot's button. A side is a pass or a slide, with the gauge
+ * at that instant (0..1000); `late`: a pass held so long that the scene played it itself.
  */
 export type SceneSwipe =
-  | { kind: 'shot'; aim: number; lift: number; power: number; curl: number; late: boolean; /** Drills: ms on the drill clock when the stroke was read. */ t?: number }
-  | { kind: 'side'; side: 'left' | 'right'; timing: number }
+  | { kind: 'shot'; aim: number; lift: number; power: number; curl: number; late: boolean; assisted?: boolean; /** Drills: ms on the drill clock when the stroke was read. */ t?: number }
+  | { kind: 'side'; side: 'left' | 'right'; timing: number; late?: boolean }
   /** Işık avı: a tap on lamp `pod`, at `t` ms on the drill clock. */
   | { kind: 'pod'; pod: number; t: number };
 
@@ -73,7 +78,7 @@ export interface SceneMoment {
   spot?: 'left' | 'center' | 'right';
   /** Defense only: what happens if the player never slides. */
   skip?: 'stopped' | 'conceded' | 'survived';
-  /** Swipe controls for this moment: the scene reads the stroke and reports `on.swipe`. Left out: tap to aim, the screen's buttons do the rest. */
+  /** Swipe controls for this moment: the scene reads the stroke and draws the timing gauge itself. Left out: tap to aim, the screen's buttons do the rest (act()). */
   swipe?: boolean;
   /** A drill on the training pitch: quick, no crowd, no celebration. */
   drill?: SceneDrill;
@@ -102,22 +107,30 @@ export interface MatchEnv {
   away?: string;
   /** The training pitch: no terraces, no crowd. */
   training?: boolean;
+  /** Px of the screen's own rows over the top and the bottom of the canvas: the scene keeps its timing gauge clear of them. */
+  hud?: { top: number; bottom: number };
   on: {
     phase(p: ScenePhase): void;
     /** The player touched the goal for the first time in this moment. */
     aimed(): void;
-    /** The defense or pass ring, 0..1; while a shot is being drawn, the time left (1 → 0). */
+    /** Tap controls only: the defense or pass ring for the screen's buttons, 0..1. */
     ring(p: number): void;
-    /** Swipe controls: the player's stroke. The screen asks the engine, then calls shoot, passTo or tackle. */
+    /** The player's answer, once per moment. The screen asks the engine, then calls shoot, passTo or tackle. */
     swipe(s: SceneSwipe): void;
     grade(q: ShotGrade | DefenseGrade): void;
     result(r: SceneResult): void;
     /** A defense moment ran out without a slide. */
     skipped(): void;
-    /** The moment has been acted out. */
+    /** The moment has been acted out: exactly once for every start(). */
     done(): void;
+    /** The scene cannot draw any more (the WebGL context is gone for good, or every frame fails). Nothing else follows. */
+    failed(why: string): void;
   };
   sfx(id: SfxId, gain?: number): void;
+  /** A touch the hand should feel, ms (or a pattern). Left out: the browser's own vibration, where it has one. */
+  buzz?(ms: number | number[]): void;
+  /** Something went wrong that the scene carried on from. Left out: console.warn. */
+  log?(message: string): void;
 }
 
 export interface MatchScene {
@@ -126,9 +139,16 @@ export interface MatchScene {
   /** The aim in engine units. */
   aim(): { aim: number; lift: number };
   setCharging(v: boolean): void;
+  /**
+   * A button of the screen (tap controls, the keyboard): the same answer as a stroke, read by
+   * the scene at the instant it arrives and reported through `on.swipe`. A shot goes where the
+   * reticle is, with `power` 0..1000 (left out: where the gauge is).
+   */
+  act(a: { kind: 'shot'; power?: number; assisted?: boolean } | { kind: 'side'; side: 'left' | 'right' }): void;
   shoot(s: { power: number; outcome: 'goal' | 'saved' | 'wide' | 'over'; x: number; y: number; perfect: boolean; assisted: boolean; curl?: number; /** Drills: what the ball did, for the target that bursts and the slow motion. */ drill?: { hit: number | null; gold: boolean; combo: number; near: boolean } }): void;
   /** Timing of the defense or pass ring right now, 0..1000. */
   timing(): number;
+  /** The engine's verdicts on the answer the scene reported. Each is taken once per moment; a late or repeated one is ignored. */
   tackle(side: 1 | -1, timing: number, outcome: 'stopped' | 'conceded' | 'survived'): void;
   passTo(side: 'left' | 'right', outcome: 'assist' | 'lost'): void;
   /** Training pitch only: the prop drills. */

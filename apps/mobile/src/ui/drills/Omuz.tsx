@@ -14,7 +14,7 @@ import { Saha3D, type PitchEvents } from './Saha3D.tsx';
 // Omuz oku (defense) on the 3D training pitch: Kerem runs at the player with the ball five
 // times and drops a shoulder; slide to that side as he arrives. It is the match's defense
 // moment, judged the same way (omuz* in packages/economy): the side, and how close to the
-// ring's sweet spot the slide began.
+// white of the gauge (the scene draws it by his shoulder) the slide began.
 
 export const Omuz = forwardRef<DrillGameHandle, DrillGameProps>(function Omuz({ seed, tier, running, onScore, onDone, onFail }, ref) {
   const reps = useMemo(() => omuzReps(seed, tier), [seed, tier]);
@@ -25,7 +25,6 @@ export const Omuz = forwardRef<DrillGameHandle, DrillGameProps>(function Omuz({ 
   const t0 = useRef<number | null>(null);
   const done = useRef(false);
   const [rep, setRep] = useState(0);
-  const [ring, setRing] = useState(0);
   const [live, setLive] = useState(false);
   const [flash, setFlash] = useState<{ text: string; good: boolean; id: number } | null>(null);
 
@@ -47,7 +46,6 @@ export const Omuz = forwardRef<DrillGameHandle, DrillGameProps>(function Omuz({ 
   const events = useRef<PitchEvents>({});
   events.current = {
     phase: (p) => setLive(p === 'defend'),
-    ring: setRing,
     swipe: (s: SceneSwipe) => {
       const sc = scene.current, i = slides.current.length;
       if (s.kind !== 'side' || !sc || done.current || i >= OMUZ_REPS) return;
@@ -78,8 +76,6 @@ export const Omuz = forwardRef<DrillGameHandle, DrillGameProps>(function Omuz({ 
   useEffect(() => { if (running && ready && t0.current === null) next(); }, [running, ready]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!flash) return; const id = setTimeout(() => setFlash(null), 900); return () => clearTimeout(id); }, [flash]);
 
-  // The ring as a track: the lime stretch is when to slide, the dot is how close he is.
-  const at = Math.min(1, ring / 0.9);
   return (
     <View
       style={{ flex: 1, overflow: 'hidden' }}
@@ -98,17 +94,11 @@ export const Omuz = forwardRef<DrillGameHandle, DrillGameProps>(function Omuz({ 
           </Pop>
         </View>
       )}
-      {running && ready && live && (
-        <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, bottom: 20, alignItems: 'center', gap: 8 }}>
-          {rep === 0 && (
-            <View style={{ backgroundColor: 'rgba(13,13,13,.7)', borderRadius: 999, paddingVertical: 6, paddingHorizontal: 14 }}>
-              <T w={600} size={14}>{t('talim.hint.omuz')}</T>
-            </View>
-          )}
-          <View style={{ width: 200, height: 14, justifyContent: 'center' }}>
-            <View style={{ height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,.18)' }} />
-            <View style={{ position: 'absolute', left: `${(0.6 / 0.9) * 100}%`, width: `${(0.3 / 0.9) * 100}%`, height: 6, borderRadius: 3, backgroundColor: colors.l700 }} />
-            <View style={{ position: 'absolute', left: `${at * 100}%`, marginLeft: -7, width: 14, height: 14, borderRadius: 7, backgroundColor: ring >= 0.6 && ring <= 0.9 ? colors.l500 : colors.g100 }} />
+      {/* The first run: the hint. (When to slide is the gauge by his shoulder, drawn by the scene.) */}
+      {running && ready && live && rep === 0 && (
+        <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, bottom: 20, alignItems: 'center' }}>
+          <View style={{ backgroundColor: 'rgba(13,13,13,.7)', borderRadius: 999, paddingVertical: 6, paddingHorizontal: 14 }}>
+            <T w={600} size={14}>{t('talim.hint.omuz')}</T>
           </View>
         </View>
       )}

@@ -12,7 +12,7 @@ import { delta } from '../game/format.ts';
 import { markHint, useHints } from '../game/hints.ts';
 import { myLine, sideMate } from '../game/live.ts';
 import { clamp, momentTitle } from '../game/rules.ts';
-import { liveScore, useGame } from '../game/store.ts';
+import { liveScore, useGame, type LiveMatch } from '../game/store.ts';
 import { colors } from '../theme.ts';
 import { Icon, type IconName } from '../ui/Icon.tsx';
 import { buzz, Caps, Cta, Ghost, H3, T, wait } from '../ui/kit.tsx';
@@ -84,6 +84,18 @@ export default function Mac() {
   return <Match3D onFail={(e) => { console.warn('3D match failed, using 2D', e); setWhy(String((e as Error)?.message ?? e).slice(0, 240)); setThree(false); }} />;
 }
 
+/**
+ * Where the 2D match picks a match up: at kick-off, or, when it takes over from a 3D scene
+ * that failed, at the moment that one had reached. `answered`: that moment already has its
+ * outcome and is only moved on from. Nothing is played twice.
+ */
+function resumeAt(m: LiveMatch): { fresh: boolean; answered: boolean; between: { from: number; to: number } | null } {
+  const mo = m.plan.moments, i = m.i;
+  if (i >= mo.length) return { fresh: false, answered: false, between: { from: mo[mo.length - 1]?.minute ?? 90, to: 91 } };
+  if (m.outcomes[i]) return { fresh: false, answered: true, between: null };
+  return { fresh: i === 0, answered: false, between: { from: i > 0 ? mo[i - 1]!.minute : 0, to: mo[i]!.minute } };
+}
+
 function can3d(): boolean {
   if (Platform.OS !== 'web') return true; // the WebView page reports its own failure through onFail
   if (/[?&]mac2d\b/.test(window.location.search)) return false;
@@ -112,10 +124,13 @@ function Match2D() {
   const [target, setTarget] = useState<Target | null>(null);
   const [card, setCard] = useState<Card | null>(null);
   // The live match: commentary up to the first moment, then between moments; pick screens for decisions and half-time.
-  const [between, setBetween] = useState<{ from: number; to: number } | null>(() => (match ? { from: 0, to: match.plan.moments[0]!.minute } : null));
-  const [clock, setClock] = useState(0);
+  // (It used to open at kick-off whatever the match's state: taking over from the 3D scene, it
+  // ran the commentary from the first minute and had the current moment played a second time.)
+  const resume = useRef(match ? resumeAt(match) : null).current;
+  const [between, setBetween] = useState<{ from: number; to: number } | null>(() => resume?.between ?? null);
+  const [clock, setClock] = useState(() => resume?.between?.from ?? 0);
   // The player's ride, if any, comes in before the whistle (Yaşam showcase).
-  const [feed, setFeed] = useState<FeedLine[]>(() => [arrivalLine(), feedLine(0, t('live.kickoff'), 'info', 'whistle')].filter((l): l is FeedLine => !!l));
+  const [feed, setFeed] = useState<FeedLine[]>(() => (resume?.fresh ? [arrivalLine(), feedLine(0, t('live.kickoff'), 'info', 'whistle')].filter((l): l is FeedLine => !!l) : []));
   const [pickMode, setPickMode] = useState<'decision' | 'halftime' | null>(null);
   const [playKind, setPlayKind] = useState<PlayKind | null>(null);
   const addLine = (l: FeedLine) => setFeed(f => [...f.slice(-30), l]);
@@ -132,9 +147,32 @@ function Match2D() {
     preloadSfx(['kick', 'kick_power', 'net', 'save', 'crowd_cheer', 'crowd_groan', 'whistle_end']);
     setMusic('match');
     setAmbience('crowd');
-    sfx('whistle_start');
+    if (resume?.fresh) sfx('whistle_start');
     return () => setAmbience(null);
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** After a moment: its line in the feed, then the commentary runs on. */
+  const next = () => {
+    const m = useGame.getState().match;
+    const mo = m?.plan.moments[m.i];
+    if (!m || !mo) return;
+    if (mo.kind !== 'halftime') {
+      const o = m.outcomes[m.i] ?? null;
+      const good = !!o && (o.outcome === 'goal' || o.outcome === 'assist' || o.outcome === 'stopped');
+      addLine(feedLine(mo.minute, myLine(o, mo, sideMate(m.names, mo, mo.openSide ?? 'left')), good ? 'me' : 'info', good ? 'star' : 'x'));
+    }
+    const n = useGame.getState().advance();
+    setCard(null);
+    setPlayKind(null);
+    setBetween({ from: n.from, to: n.to });
+  };
+  // Taking over a moment that already has its outcome (the 3D scene failed after the answer): on to the next one.
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (resumed.current || !resume?.answered) return;
+    resumed.current = true;
+    next();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const moment = match ? match.plan.moments[match.i] : undefined;
   const shooting = playKind === 'shot' || playKind === 'freekick' || playKind === 'penalty';
@@ -251,21 +289,6 @@ function Match2D() {
     setBusy(false);
   };
 
-  /** After a moment: its line in the feed, then the commentary runs on. */
-  const next = () => {
-    const m = useGame.getState().match!;
-    const mo = m.plan.moments[m.i]!;
-    if (mo.kind !== 'halftime') {
-      const o = m.outcomes[m.i] ?? null;
-      const good = !!o && (o.outcome === 'goal' || o.outcome === 'assist' || o.outcome === 'stopped');
-      addLine(feedLine(mo.minute, myLine(o, mo, sideMate(m.names, mo, mo.openSide ?? 'left')), good ? 'me' : 'info', good ? 'star' : 'x'));
-    }
-    const n = useGame.getState().advance();
-    setCard(null);
-    setPlayKind(null);
-    setBetween({ from: n.from, to: n.to });
-  };
-
   const arrive = () => {
     const m = useGame.getState().match;
     setBetween(null);
@@ -300,7 +323,8 @@ function Match2D() {
 
   const m = match;
   const minute = between ? clock : moment ? moment.minute : 90;
-  const score = m ? liveScore(m, between ? clock + 1 : minute) : { us: 0, them: 0 };
+  // (the score waits for the picture: the outcome is known as soon as the player answers)
+  const score = m ? liveScore(m, between ? clock + 1 : minute, busy && !card && !between && finishing === 'no' ? m.i : undefined) : { us: 0, them: 0 };
   const total = m?.plan.moments.length ?? 3;
   // Fixture matches name the real sides: the club in the league, the mahalle in a mahalle match.
   const homeName = m?.kind === 'league' ? career?.contract?.clubName : m?.kind === 'mahalle' || m?.kind === 'meydan' ? mahalleName : undefined;

@@ -80,8 +80,16 @@ export default function Talim() {
     setPhase('result');
   };
 
-  // No WebGL, or the pitch did not load: nothing was played, so nothing is sent.
-  const pitchFailed = (e: unknown) => { console.warn('training pitch failed', e); toast(t('talim.pitchFailed'), 'error'); router.back(); };
+  // No WebGL, or the pitch did not load: nothing was played, so nothing is sent. A pitch that
+  // dies in mid-round (the phone took its memory back) ends the round with what was played,
+  // like leaving early: the energy is already spent.
+  const pitchFailed = (e: unknown) => {
+    console.warn('training pitch failed', e);
+    const played = phase === 'play' ? game.current?.inputs() : undefined;
+    if (played?.length) { void finish(played); return; }
+    toast(t('talim.pitchFailed'), 'error');
+    router.back();
+  };
 
   const quit = () => {
     if (phase === 'howto' || phase === 'count' || phase === 'play') void finish(game.current?.inputs() ?? []);

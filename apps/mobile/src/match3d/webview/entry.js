@@ -16,7 +16,12 @@ import { createMatch } from '../scene.js';
 window.createImageBitmap = undefined;
 
 const post = (msg) => window.ReactNativeWebView.postMessage(JSON.stringify(msg));
-const fail = (e) => post({ t: 'error', message: String((e && e.stack) || e).slice(0, 600) });
+// Until the match is built an error means there is no match (the app plays the 2D one).
+// After that it is only reported: the scene ends a moment that went wrong by itself, and
+// says `failed` when it cannot draw any more. (One exception in a touch handler used to
+// take the whole 3D match down.)
+let live = false;
+const fail = (e) => post({ t: live ? 'log' : 'error', message: String((e && e.stack) || e).slice(0, 600) });
 window.addEventListener('error', (e) => fail(e.error || e.message));
 window.addEventListener('unhandledrejection', (e) => fail(e.reason));
 
@@ -58,26 +63,15 @@ async function go(cfg) {
   const ev = (name) => (...a) => post({ t: 'ev', name, a });
   const host = document.getElementById('host');
   scene = createMatch({
-    host, G: assembleG(byKey), board: cfg.board, kit: cfg.kit, away: cfg.away, training: cfg.training,
+    host, G: assembleG(byKey), board: cfg.board, kit: cfg.kit, away: cfg.away, training: cfg.training, hud: cfg.hud,
     tint: tintOf,
     sfx: ev('sfx'),
-    on: { phase: ev('phase'), aimed: ev('aimed'), ring: ev('ring'), swipe: ev('swipe'), grade: ev('grade'), result: ev('result'), skipped: ev('skipped'), done: ev('done') },
+    buzz: cfg.buzz ? ev('buzz') : undefined,
+    log: (message) => post({ t: 'log', message }),
+    on: { phase: ev('phase'), aimed: ev('aimed'), ring: ev('ring'), swipe: ev('swipe'), grade: ev('grade'), result: ev('result'), skipped: ev('skipped'), done: ev('done'), failed: ev('failed') },
   });
   await scene.ready;
-
-  // The screen reads the phase, the aim and the ring timing synchronously; keep it posted.
-  let last = '';
-  const relay = () => {
-    const s = scene;
-    if (!s) return;
-    const phase = s.phase();
-    const msg = { t: 'state', phase, aim: s.aim() };
-    if (phase === 'pass' || phase === 'defend') msg.timing = s.timing();
-    const key = JSON.stringify(msg);
-    if (key !== last) { last = key; post(msg); }
-    requestAnimationFrame(relay);
-  };
-  relay();
+  live = true;
   post({ t: 'ready' });
 }
 

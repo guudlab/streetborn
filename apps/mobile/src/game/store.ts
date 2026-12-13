@@ -258,11 +258,11 @@ interface GameState {
   setAssisted(v: boolean): void;
 }
 
-/** Team score so far: the player's goals and assists, and the other goals before `minute`. */
-export function liveScore(m: LiveMatch, minute: number) {
+/** Team score so far: the player's goals and assists, and the other goals before `minute`. `hide`: a moment whose outcome the picture has not shown yet. */
+export function liveScore(m: LiveMatch, minute: number, hide?: number) {
   let us = 0, conceded = 0;
-  for (const o of m.outcomes) {
-    if (!o || o.kind === 'halftime') continue;
+  for (const [i, o] of m.outcomes.entries()) {
+    if (!o || o.kind === 'halftime' || i === hide) continue;
     if (o.kind === 'defense') { if (o.outcome === 'conceded') conceded++; }
     else if (o.outcome === 'goal' || o.outcome === 'assist') us++;
   }
@@ -783,6 +783,12 @@ export const useGame = create<GameState>()((set, get) => ({
 
   play(input) {
     const m = get().match!;
+    // One answer per moment. A second one (a double tap, a message of the 3D scene that
+    // arrives late, a slide after the moment was counted as let go) changes nothing and gets
+    // the outcome that stands: two inputs for one moment are refused when the match is sent,
+    // and the whole match was lost with them.
+    const had = m.outcomes[input.chance];
+    if (had) return had;
     const outcome = playChance(m.setup, m.plan, input);
     const outcomes = m.outcomes.slice();
     outcomes[input.chance] = outcome;

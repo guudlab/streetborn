@@ -205,18 +205,28 @@ function DurDemo() {
   );
 }
 
-function RingDots({ p, x, y, from, step, lit }: { p: SharedValue<number>; x: number; y: number; from: number; step: number; lit: number }) {
+/**
+ * The match's timing gauge, small, where the scene draws it: twelve dots that light up in
+ * turn (lime, the white to let go in, red past it). It goes out once the finger has answered
+ * (`until`). `children`: what the scene shows in its middle (the side to slide to).
+ */
+function Gauge({ p, x, y, from, step, lit, until, children }: { p: SharedValue<number>; x: number; y: number; from: number; step: number; lit: number; until: number; children?: ReactNode }) {
+  const R = 16, D = 6, back = (R + 8) * 2;
   return (
     <>
+      <Mover p={p} x={x} y={y} size={{ w: back, h: back }} opacity={[[until, until + 0.05, 0.96, 1], [1, 0, 0, 1]]}>
+        <View style={{ flex: 1, borderRadius: back / 2, backgroundColor: 'rgba(13,13,13,.6)', alignItems: 'center', justifyContent: 'center' }}>{children}</View>
+      </Mover>
       {Array.from({ length: 12 }, (_, i) => {
         const a = -Math.PI / 2 + (i / 12) * Math.PI * 2;
         const on = from + i * step;
         const color = i >= 7 && i <= 10 ? colors.g100 : i > 10 ? colors.bad : colors.l600;
-        const dx = x + Math.cos(a) * 33, dy = y + Math.sin(a) * 33;
-        if (i >= lit) return <View key={i} style={{ position: 'absolute', left: dx - 4, top: dy - 4, width: 8, height: 8, borderRadius: 4, backgroundColor: colors.g400, opacity: 0.4 }} />;
+        // not lit yet: the white and the red already show where they are
+        const dim = i >= 7 ? 0.38 : 0.22;
+        const opacity: Frames = i < lit ? [[on - 0.001, on, until, until + 0.05, 0.96, 1], [dim, 1, 1, 0, 0, dim]] : [[until, until + 0.05, 0.96, 1], [dim, 0, 0, dim]];
         return (
-          <Mover key={i} p={p} x={dx} y={dy} size={{ w: 8, h: 8 }} opacity={[[on - 0.001, on, 0.86, 0.9], [0.25, 1, 1, 0.25]]}>
-            <View style={{ flex: 1, borderRadius: 4, backgroundColor: color }} />
+          <Mover key={i} p={p} x={x + Math.cos(a) * R} y={y + Math.sin(a) * R} size={{ w: D, h: D }} opacity={opacity}>
+            <View style={{ flex: 1, borderRadius: D / 2, backgroundColor: color }} />
           </Mover>
         );
       })}
@@ -224,20 +234,14 @@ function RingDots({ p, x, y, from, step, lit }: { p: SharedValue<number>; x: num
   );
 }
 
-const Btn = ({ x, y, r = 22, lime, children }: { x: number; y: number; r?: number; lime?: boolean; children?: ReactNode }) => (
-  <View style={{ position: 'absolute', left: x - r, top: y - r, width: r * 2, height: r * 2, borderRadius: r, backgroundColor: lime ? colors.l600 : colors.s3, alignItems: 'center', justifyContent: 'center' }}>
-    {children}
-  </View>
-);
-
-/** The finger's stroke: dots that light up along it and fade once it has let go. */
-function Stroke({ p, from, to, at, until, bow = 0 }: { p: SharedValue<number>; from: { x: number; y: number }; to: { x: number; y: number }; at: number; until: number; bow?: number }) {
+/** The finger's stroke: dots that light up along it and fade once it has let go (`hold`: it stays down that long after drawing). */
+function Stroke({ p, from, to, at, until, hold = until, bow = 0 }: { p: SharedValue<number>; from: { x: number; y: number }; to: { x: number; y: number }; at: number; until: number; hold?: number; bow?: number }) {
   return (
     <>
       {[0.1, 0.3, 0.5, 0.7, 0.9].map((f, i) => {
         const on = at + (until - at) * f;
         return (
-          <Mover key={i} p={p} x={from.x + (to.x - from.x) * f + bow * Math.sin(Math.PI * f)} y={from.y + (to.y - from.y) * f} size={{ w: 8, h: 8 }} opacity={[[on - 0.001, on, until + 0.06, until + 0.12], [0, 0.85, 0.85, 0]]}>
+          <Mover key={i} p={p} x={from.x + (to.x - from.x) * f + bow * Math.sin(Math.PI * f)} y={from.y + (to.y - from.y) * f} size={{ w: 8, h: 8 }} opacity={[[on - 0.001, on, hold + 0.06, hold + 0.12], [0, 0.85, 0.85, 0]]}>
             <View style={{ flex: 1, borderRadius: 4, backgroundColor: colors.g100 }} />
           </Mover>
         );
@@ -246,85 +250,84 @@ function Stroke({ p, from, to, at, until, bow = 0 }: { p: SharedValue<number>; f
   );
 }
 
-// Match shot: one stroke toward the goal. Where it points is the aim, how fast it goes is the power.
+// Match shot: one stroke toward the goal, let go while the gauge over the goal is white.
+// Where the stroke points is the aim; when it is let go is how clean the strike is.
 function MacSutDemo() {
-  const p = useLoop(3600);
-  const corner = { x: 88, y: 34 }, ball = { x: 150, y: 132 }, down = { x: 190, y: 184 }, up = { x: 138, y: 104 };
+  const p = useLoop(3800);
+  const corner = { x: 88, y: 64 }, ball = { x: 150, y: 150 }, down = { x: 192, y: 190 }, up = { x: 140, y: 124 }, go = 0.52;
   return (
     <>
-      <View style={{ position: 'absolute', left: 66, top: 18, width: 148, height: 62, borderWidth: 3, borderBottomWidth: 0, borderColor: colors.g100, backgroundColor: 'rgba(255,255,255,.04)' }} />
-      {[0, 1, 2, 3].map(i => <View key={i} style={{ position: 'absolute', left: 69, top: 32 + i * 12, width: 142, height: 1, backgroundColor: 'rgba(255,255,255,.12)' }} />)}
-      <Mover p={p} x={[[0, 0.56, 0.66], [140, 140, 166]]} y={58} rotate={[[0.56, 0.66], [0, 40]]} size={{ w: 26, h: 40 }}>{img(ICONS.oyuncu, 26, 40)}</Mover>
-      <Mover p={p} x={[[0.24, 0.42], [128, corner.x]]} y={[[0.24, 0.42], [62, corner.y]]} size={{ w: 26, h: 26 }} opacity={[[0.23, 0.24, 0.86, 0.9], [0, 1, 1, 0]]}>
+      <View style={{ position: 'absolute', left: 66, top: 48, width: 148, height: 60, borderWidth: 3, borderBottomWidth: 0, borderColor: colors.g100, backgroundColor: 'rgba(255,255,255,.04)' }} />
+      {[0, 1, 2, 3].map(i => <View key={i} style={{ position: 'absolute', left: 69, top: 62 + i * 12, width: 142, height: 1, backgroundColor: 'rgba(255,255,255,.12)' }} />)}
+      <Mover p={p} x={[[0, go + 0.1, go + 0.2], [140, 140, 166]]} y={88} rotate={[[go + 0.1, go + 0.2], [0, 40]]} size={{ w: 26, h: 40 }}>{img(ICONS.oyuncu, 26, 40)}</Mover>
+      <Mover p={p} x={[[0.24, 0.4], [128, corner.x]]} y={[[0.24, 0.4], [90, corner.y]]} size={{ w: 26, h: 26 }} opacity={[[0.23, 0.24, 0.88, 0.92], [0, 1, 1, 0]]}>
         <View style={{ flex: 1, borderRadius: 13, borderWidth: 3, borderColor: colors.l600 }} />
       </Mover>
-      {/* the time left to draw the shot */}
-      <View style={{ position: 'absolute', left: 100, top: 92, width: 80, height: 3, borderRadius: 2, backgroundColor: 'rgba(255,255,255,.2)' }} />
-      <Mover p={p} x={[[0.1, 0.46], [140, 118]]} y={93.5} size={{ w: 80, h: 3 }} opacity={[[0.09, 0.1, 0.46, 0.5], [0, 1, 1, 0]]}>
-        <View style={{ width: 36, height: 3, borderRadius: 2, backgroundColor: colors.l600 }} />
-      </Mover>
-      <Stroke p={p} from={down} to={up} at={0.2} until={0.42} />
-      <Mover p={p} x={[[0.5, 0.62], [ball.x, corner.x]]} y={[[0.5, 0.62], [ball.y, corner.y]]} scale={[[0.5, 0.62], [1, 0.6]]} opacity={[[0, 0.86, 0.9], [1, 1, 0]]} size={{ w: 24, h: 24 }}>{img(ICONS.ball, 24)}</Mover>
-      <Mover p={p} x={140} y={150} size={{ w: 120, h: 40 }} opacity={[[0.64, 0.66, 0.88, 0.92], [0, 1, 1, 0]]} scale={[[0.64, 0.7], [0.5, 1]]}>
+      {/* the gauge over the goal: the finger waits for the white, then lets go */}
+      <Gauge p={p} x={140} y={24} from={0.1} step={0.05} lit={9} until={go + 0.02} />
+      <Stroke p={p} from={down} to={up} at={0.2} until={0.4} hold={go} />
+      <Mover p={p} x={[[go + 0.04, go + 0.16], [ball.x, corner.x]]} y={[[go + 0.04, go + 0.16], [ball.y, corner.y]]} scale={[[go + 0.04, go + 0.16], [1, 0.6]]} opacity={[[0, 0.88, 0.92], [1, 1, 0]]} size={{ w: 24, h: 24 }}>{img(ICONS.ball, 24)}</Mover>
+      <Mover p={p} x={140} y={162} size={{ w: 120, h: 40 }} opacity={[[go + 0.18, go + 0.2, 0.9, 0.94], [0, 1, 1, 0]]} scale={[[go + 0.18, go + 0.24], [0.5, 1]]}>
         <T w={600} size={30} color={colors.l600} style={{ textAlign: 'center', fontStyle: 'italic' }}>{t('m3.big.goal')}</T>
       </Mover>
       <Ripple p={p} x={down.x} y={down.y} at={0.16} />
       <Hand
         p={p}
-        x={[[0, 0.14, 0.2, 0.42, 0.52], [210, down.x, down.x, up.x, up.x - 8]]}
-        y={[[0, 0.14, 0.2, 0.42, 0.52], [200, down.y, down.y, up.y, up.y - 14]]}
-        opacity={[[0, 0.08, 0.44, 0.54], [0, 1, 1, 0]]}
+        x={[[0, 0.14, 0.2, 0.4, go, go + 0.1], [212, down.x, down.x, up.x, up.x, up.x - 8]]}
+        y={[[0, 0.14, 0.2, 0.4, go, go + 0.1], [204, down.y, down.y, up.y, up.y, up.y - 14]]}
+        opacity={[[0, 0.08, go + 0.02, go + 0.1], [0, 1, 1, 0]]}
       />
     </>
   );
 }
 
-// Match pass: the red ring is the marked mate; swipe toward the free one while the ring is white.
+// Match pass: the red ring is the marked mate; swipe toward the free one while the gauge over him is white.
 function MacPasDemo() {
-  const p = useLoop(3200);
-  const L = { x: 76, y: 60 }, R = { x: 204, y: 60 }, ring = { x: 70, y: 156 }, down = { x: 170, y: 178 }, up = { x: 222, y: 136 };
+  const p = useLoop(3400);
+  const L = { x: 76, y: 86 }, R = { x: 204, y: 86 }, down = { x: 150, y: 184 }, up = { x: 206, y: 152 }, go = 0.5;
   return (
     <>
       <Mover p={p} x={L.x} y={L.y} size={{ w: 30, h: 44 }}>{img(ICONS.oyuncu, 30, 44)}</Mover>
       <Mover p={p} x={L.x + 22} y={L.y + 4} size={{ w: 28, h: 40 }}>{img(KEREM, 28, 40)}</Mover>
       <View style={{ position: 'absolute', left: L.x - 30, top: L.y - 30, width: 60, height: 60, borderRadius: 30, borderWidth: 2.5, borderColor: colors.bad }} />
       <Mover p={p} x={R.x} y={R.y} size={{ w: 30, h: 44 }}>{img(ICONS.oyuncu, 30, 44)}</Mover>
-      <Mover p={p} x={[[0.52, 0.68], [140, R.x]]} y={[[0.52, 0.68], [116, R.y + 18]]} opacity={[[0, 0.86, 0.9], [1, 1, 0]]} size={{ w: 20, h: 20 }}>{img(ICONS.ball, 20)}</Mover>
-      <Btn x={ring.x} y={ring.y} />
-      <RingDots p={p} x={ring.x} y={ring.y} from={0.12} step={0.03} lit={9} />
-      <Stroke p={p} from={down} to={up} at={0.4} until={0.5} />
-      <Ripple p={p} x={down.x} y={down.y} at={0.38} />
+      <Gauge p={p} x={R.x} y={R.y - 50} from={0.1} step={0.045} lit={9} until={go + 0.02} />
+      <Mover p={p} x={[[go + 0.04, go + 0.2], [140, R.x]]} y={[[go + 0.04, go + 0.2], [140, R.y + 18]]} opacity={[[0, 0.86, 0.9], [1, 1, 0]]} size={{ w: 20, h: 20 }}>{img(ICONS.ball, 20)}</Mover>
+      <Stroke p={p} from={down} to={up} at={0.42} until={go} />
+      <Ripple p={p} x={down.x} y={down.y} at={0.24} />
       <Hand
         p={p}
-        x={[[0, 0.2, 0.4, 0.5, 0.6], [160, down.x, down.x, up.x, up.x + 6]]}
-        y={[[0, 0.2, 0.4, 0.5, 0.6], [200, down.y, down.y, up.y, up.y - 8]]}
-        opacity={[[0, 0.12, 0.54, 0.64], [0, 1, 1, 0]]}
+        x={[[0, 0.22, 0.42, go, go + 0.1], [160, down.x, down.x, up.x, up.x + 6]]}
+        y={[[0, 0.22, 0.42, go, go + 0.1], [204, down.y, down.y, up.y, up.y - 8]]}
+        opacity={[[0, 0.14, go + 0.04, go + 0.14], [0, 1, 1, 0]]}
       />
     </>
   );
 }
 
-// Match defense: the attacker drops a shoulder; swipe that way while the ring is white.
+// Match defense: the attacker drops a shoulder; swipe that way while the gauge by his shoulder is white.
 function MacSavunmaDemo() {
-  const p = useLoop(3200);
-  const ring = { x: 70, y: 156 }, down = { x: 160, y: 170 }, up = { x: 230, y: 166 };
+  const p = useLoop(3400);
+  const down = { x: 150, y: 178 }, up = { x: 226, y: 174 }, go = 0.5;
   return (
     <>
-      <Mover p={p} x={[[0, 0.1, 0.36, 0.5, 0.62], [140, 140, 156, 156, 182]]} y={64} rotate={[[0, 0.1, 0.36, 0.62], [0, 0, 14, 14]]} size={{ w: 76, h: 100 }}>
+      <Mover p={p} x={[[0, 0.1, 0.36, go, go + 0.12], [126, 126, 140, 140, 166]]} y={72} rotate={[[0, 0.1, 0.36, go + 0.12], [0, 0, 14, 14]]} size={{ w: 76, h: 100 }}>
         {img(KEREM, 76, 100)}
       </Mover>
-      <Btn x={ring.x} y={ring.y} />
-      <RingDots p={p} x={ring.x} y={ring.y} from={0.12} step={0.03} lit={9} />
-      <Stroke p={p} from={down} to={up} at={0.4} until={0.5} />
-      <Ripple p={p} x={down.x} y={down.y} at={0.38} />
-      <Mover p={p} x={140} y={116} size={{ w: 160, h: 40 }} opacity={[[0.54, 0.56, 0.82, 0.88], [0, 1, 1, 0]]} scale={[[0.54, 0.6], [0.5, 1]]}>
+      {/* the gauge on the side his shoulder drops to, with the way to slide in it */}
+      <Gauge p={p} x={206} y={44} from={0.1} step={0.045} lit={9} until={go + 0.02}>
+        <Svg width={18} height={18} viewBox="0 0 24 24"><Path d="M9 5l7 7-7 7" fill="none" stroke={colors.g100} strokeWidth={3} strokeLinecap="round" strokeLinejoin="round" /></Svg>
+      </Gauge>
+      <Stroke p={p} from={down} to={up} at={0.42} until={go} />
+      <Ripple p={p} x={down.x} y={down.y} at={0.24} />
+      <Mover p={p} x={140} y={140} size={{ w: 180, h: 40 }} opacity={[[go + 0.06, go + 0.08, 0.84, 0.9], [0, 1, 1, 0]]} scale={[[go + 0.06, go + 0.12], [0.5, 1]]}>
         <T w={600} size={26} color={colors.l600} style={{ textAlign: 'center', fontStyle: 'italic' }}>{t('m3.big.stopped')}</T>
       </Mover>
       <Hand
         p={p}
-        x={[[0, 0.2, 0.4, 0.5, 0.6], [150, down.x, down.x, up.x, up.x + 6]]}
-        y={[[0, 0.2, 0.4, 0.5, 0.6], [200, down.y, down.y, up.y, up.y]]}
-        opacity={[[0, 0.12, 0.54, 0.64], [0, 1, 1, 0]]}
+        x={[[0, 0.22, 0.42, go, go + 0.1], [150, down.x, down.x, up.x, up.x + 6]]}
+        y={[[0, 0.22, 0.42, go, go + 0.1], [204, down.y, down.y, up.y, up.y]]}
+        opacity={[[0, 0.14, go + 0.04, go + 0.14], [0, 1, 1, 0]]}
       />
     </>
   );

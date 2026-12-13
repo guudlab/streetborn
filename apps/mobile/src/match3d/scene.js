@@ -8,7 +8,14 @@
 // to the engine, then tells the scene what happened, and the scene acts it out.
 // Randomness here is only cosmetic (curl, which way a beaten keeper guesses, confetti).
 //
-// Needs a DOM: textures are drawn on <canvas>. Native builds use the 2D match scenes.
+// One moment at a time (api.start). The scene reads the player's answer itself and reports
+// it (on.swipe); the screen asks the engine and answers with the verdict (shoot, passTo,
+// tackle). Our player acts on the answer at once and holds where the outcome has to show
+// until the verdict is in: on a phone that question crosses the WebView bridge twice. Every
+// moment ends with exactly one on.done, whatever happens on the way.
+//
+// Needs a DOM: textures are drawn on <canvas>. On a phone it runs inside a WebView
+// (webview/entry.js), so nothing here may import React Native.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -32,23 +39,18 @@ const SLIDE_CONTACT = 0.45;  // the slide foot reaches the ball here (clip secon
 // crowd, which with the facing locked folds an arm round the head, and then holds a pose
 const CHEER_FROM = 0.3, CHEER_TO = 2.05;
 const GETUP_FROM = 0.9;      // the slide clip lies still on its side here; the rest of it is the get-up
-const DEF_Z = -6.5, ATT_START = 10;   // defender spot, attacker start distance
+const DEF_Z = -3.6, ATT_START = 9;    // defender spot; how far off the forward is when the whistle goes
 const PASS_PERIOD = 1.6;     // seconds for the pass ring 0 → 1 → 0
 // where the shots are taken from (x, z), in turn unless the engine names the lane; free kicks
 // are further out, past a wall. Looking at the goal, screen left is +x.
 const SHOT_SPOTS = [[0, 0], [-3.1, -1.2], [2.7, -0.8]];
 const FREEKICK_SPOTS = [[-2.2, -10.5], [2.4, -11]];
 // Swipe controls. K: how far the stroke carries from the ball; MIN / SIDE: the shortest stroke
-// (px) that is a shot / a pass or a slide; V0: the finger speed (px/s) that is the perfect
-// power; LAST: ms of the stroke read as its release speed; WINDOW: seconds the player has to
-// draw a shot; RUN: metres our player runs meanwhile; DOLLY: metres the camera closes in with
-// him; LOW: the height (m) a short flick is struck at.
-const SWIPE = { K: 1.15, MIN: 26, SIDE: 28, V0: 1250, LAST: 110, WINDOW: 3.2, RUN: 2.7, DOLLY: 0.9, LOW: 0.3 };
-// Power from the finger's speed, in octaves round V0. The middle is wide and flat (a flick a
-// quarter faster or slower than V0 is still a perfect strike), the edges fall away faster: a
-// finger is not a stopwatch, and nobody can see their own speed.
-const swipePower = (v) => { const o = Math.log2(Math.max(v, 1) / SWIPE.V0), a = Math.abs(o);
-  return clamp(Math.round(750 + Math.sign(o) * (a <= 0.35 ? a * 170 : a <= 0.8 ? 60 + (a - 0.35) * 200 : 150 + (a - 0.8) * 300)), 80, 1000); };
+// (px) that is a shot / a slide; RUN: metres our player runs while the shot is drawn; DOLLY:
+// metres the camera closes in with him; LOW: the height (m) a short flick is struck at.
+// (The power of a shot is the moment the finger lets go, against the gauge over the goal. It
+// used to be the finger's speed, which nobody can see and no two phones report alike.)
+const SWIPE = { K: 1.15, MIN: 26, SIDE: 28, RUN: 3.3, DOLLY: 0.9, LOW: 0.3 };
 const SHOT_LANE = { center: [0, 0], right: [-3.1, -1.2], left: [2.7, -0.8] };
 const FREEKICK_LANE = { center: [0.3, -11.2], right: [-2.2, -10.5], left: [2.4, -11] };
 const PENALTY_SPOT = [0, 0.5];   // straight on, nobody but the keeper
@@ -109,7 +111,8 @@ export function createMatch(env) {
   const { host, G, on } = env;
   const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
   const sfx = (id, gain) => env.sfx(id, gain);
-  const buzz = (ms) => { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) { /* not supported */ } };
+  // haptics: the screen's own where it has them (a WebView on an iPhone cannot vibrate), the browser's otherwise
+  const buzz = (ms) => { try { if (env.buzz) env.buzz(ms); else if (navigator.vibrate) navigator.vibrate(ms); } catch (e) { /* not supported */ } };
   const size = () => ({ w: Math.max(1, host.clientWidth), h: Math.max(1, host.clientHeight) });
 
   // -------------------------------------------------------------- renderer
@@ -135,7 +138,9 @@ export function createMatch(env) {
   const scene = new THREE.Scene();
   scene.fog = new THREE.Fog(0x070a06, 30, 80);
   const camera = new THREE.PerspectiveCamera(48, W / H, 0.05, 200);
-  { const pm = new THREE.PMREMGenerator(renderer); scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.32; pm.dispose(); }
+  // (again after the browser has taken the GL context away and given it back: the light it was baked into is gone with it)
+  const bakeEnvironment = () => { const pm = new THREE.PMREMGenerator(renderer); scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.32; pm.dispose(); };
+  bakeEnvironment();
 
   const composer = new EffectComposer(renderer);
   composer.setPixelRatio(QUALITY[0]);
@@ -487,7 +492,6 @@ export function createMatch(env) {
   hero.pingpong = new Set(['jockey']);   // a held stance, not a cycle: rock back and forth instead of jumping to the start
   // (the cheer is cut the same way on every Actor: it pumps up and down, it does not restart)
   const heroFoot = boneAt(heroM, R.street, hero.A.kick.getClip(), KICK_CONTACT, 'RightToeBase');
-  const heroHipsHome = boneAt(heroM, R.street, hero.A.idle.getClip(), 0, 'Hips');   // where the idle holds his hips (model space)
   const heroSlideFoot = { R: boneAt(heroM, R.street, hero.A.slideR.getClip(), SLIDE_CONTACT, 'RightFoot'), L: boneAt(heroM, R.street, hero.A.slideL.getClip(), SLIDE_CONTACT, 'LeftFoot') };
 
   // teammates for pass moments: they stand, take one touch at goal and celebrate
@@ -541,7 +545,10 @@ export function createMatch(env) {
       return t > 0 ? d / t : 3;
     };
     const touch = sam.reduce((b, s) => (s.R.z > b.R.z ? s : b));
-    return { dur: c.duration, ground: (push('R') + push('L')) / 2, touchT: touch.t, toe: touch.R.clone() };
+    // (a clip whose boots do not travel must not root him to the spot: he runs at this speed, and a striker
+    // who cannot run never reaches the ball)
+    const ground = (push('R') + push('L')) / 2;
+    return { dur: c.duration, ground: ground > 0.5 ? ground : 3, touchT: touch.t, toe: touch.R.clone() };
   }
   const heroGround = new GroundClamp(heroM);       // skin never under the turf
   const heroFeet = new FootLock(R.street);         // planted boots do not skate
@@ -613,11 +620,38 @@ export function createMatch(env) {
   function camTo(pos, look, k = 2.6) { camTarget.pos.copy(pos); camTarget.look.copy(look); camTarget.k = k; }
 
   // -------------------------------------------------------------- moment state
-  const S = { phase: 'menu', t: 0, shots: 0, freekicks: 0, defenses: 0, marks: 0, first: true };
+  const S = { phase: 'menu', t: 0, shots: 0, freekicks: 0, defenses: 0, marks: 0, first: true, camCuts: 0 };
   const flight = { active: false, u: 0, D: 0.6, p0: V(), c: V(), p1: V(), vel: V(), at: V(), mode: 'curve', outcome: null, resolved: false, spin: V(), held: false, by: 'us' };
   const shot = { B0: V(), dir: V(), right: V(), R: V(), start: V(), ctrl: V(), yaw: 0 };
-  const setPhase = (p) => { S.phase = p; on.phase(p); };
-  const done = () => { if (S.phase !== 'done') { setPhase('done'); on.done(); } };
+  // What the screen is told. A handler that throws (the engine refusing an input, a screen that
+  // is going away) must not take the frame down with it: the scene carries on and ends the
+  // moment on its own.
+  const log = (what, e) => { const msg = `${what}: ${String((e && e.stack) || e).slice(0, 400)}`; try { (env.log || console.warn)(msg); } catch (x) { /* nowhere to say it */ } };
+  const emit = (name, ...a) => { try { const f = on[name]; if (f) f(...a); } catch (e) { log(`on.${name}`, e); } };
+  const setPhase = (p) => { S.phase = p; emit('phase', p); };
+  // One moment at a time. It is live from start() until it reports `done`, which it does
+  // exactly once: whatever goes wrong on the way, the match behind the scene only moves on
+  // when it hears it, and must never hear it twice.
+  const M = { live: false, t: 0, max: 45 };
+  // The player's answer. 'open': the scene is reading the screen. 'sent': the answer has been
+  // read and reported (on.swipe); our player acts on it at once while the screen asks the
+  // engine, and the verdict comes back through shoot(), passTo() or tackle(). On a phone that
+  // question crosses the WebView bridge twice, so nothing here assumes it is quick: the action
+  // runs up to the point where the outcome has to show and holds there, and if no verdict
+  // comes at all the moment ends with the outcome that leaves the score alone. 'told': the
+  // verdict is in. A second answer in the same moment is never read.
+  const IN = { state: 'idle', hold: 0, input: null };
+  const VERDICT_MAX = 2.5;   // real seconds at the hold point before the scene stops waiting for the screen
+  function commit(input, silent) {
+    IN.state = 'sent'; IN.hold = 0; IN.input = input;
+    if (!silent) emit('swipe', input);
+  }
+  const done = () => {
+    if (!M.live) return;
+    M.live = false; IN.state = 'idle';
+    timers.forEach((t) => (t.dead = true)); timers.length = 0;
+    dropStroke(); setPhase('done'); emit('done');
+  };
 
   function startMoment(m) {
     timers.forEach((t) => (t.dead = true)); timers.length = 0;   // nothing from the last moment carries over
@@ -625,12 +659,16 @@ export function createMatch(env) {
     fans.forEach((f, i) => { if (f.a.cur !== f.a.A.idle) { f.a.snap('idle', { from: i % 4, speed: 0.8 + (i % 3) * 0.12 }); f.feet.reset(); } });
     resetScene();
     const first = S.first; S.first = false;
+    M.live = true; M.t = 0; IN.state = 'idle'; IN.input = null; IN.hold = 0;
     S.drill = m.drill || null; S.drillShot = null; S.drillAt = null;
     if (S.drill && S.drill.now !== undefined) drillT0 = performance.now() - S.drill.now;
     setTargets(S.drill && S.drill.targets);
     trail.forEach((sp) => sp.material.color.setHex(S.drill && S.drill.fire ? 0xffc04a : 0xffffff));
     keeper.root.visible = !(S.drill && S.drill.targets);
-    S.swipe = !!m.swipe; S.swiped = false; S.early = null; S.shotKind = m.kind === 'shot' || m.kind === 'freekick' || m.kind === 'penalty'; S.run = null; stroke = null; ghost = null; toneReticle(null);
+    S.swipe = !!m.swipe; S.early = null; S.shotKind = m.kind === 'shot' || m.kind === 'freekick' || m.kind === 'penalty'; S.kind = S.shotKind ? 'shot' : m.kind; S.run = null; dropStroke(); toneReticle(null);
+    // the lens of this kind of moment, at once where the picture is cut (a drill's next ball follows without a cut: there it eases)
+    fovTarget = S.shotKind ? 46 : m.kind === 'pass' ? 52 : 50; if (first || cut.v > 0.5) snapFov(fovTarget);
+    lens.want = 0; lens.snap = first || cut.v > 0.5;
     if (S.shotKind) setupShot(m, first);
     else if (m.kind === 'pass') setupPass(m);
     else setupDefense(m);
@@ -638,45 +676,126 @@ export function createMatch(env) {
   function resetScene() {
     flight.active = false; flight.held = false; flight.resolved = false; trailPts.length = 0; trailFade = 1;
     slowTimer = 0; worldScale = 1; reticle.visible = false; ballMark.visible = false; cue.material.opacity = 0; net.amp = 0; net.vel = 0;
-    ball.rotation.set(0, 0, 0); D.active = false; P.active = false; S.star = null;
+    ball.rotation.set(0, 0, 0); D.active = false; P.active = false; S.star = null; S.stride = null; gauge.on = false;
     mates.forEach((x) => { x.m.visible = false; x.feet.reset(); }); mateRings.forEach((r) => (r.visible = false)); markRing.visible = false;
     wall.forEach((x) => (x.m.visible = false)); S.wall = false; S.passFrom = null;
   }
-  // the finger's stroke (swipe controls), drawn over the scene
+
+  // -------------------------------------------------------------- the 2D layer: the finger's stroke and the timing gauge
+  // The gauge is the engine's timing bar (0..1, the white stretch is the timed window round
+  // 0.75, its bright middle the perfect one) drawn where the player is already looking: over
+  // the goal for a shot, over the open teammate for a pass, over their forward for a slide. It
+  // used to be a bar and a ring at the bottom of the screen, under the thumb that was
+  // swiping, set from the scene sixty times a second across the bridge on a phone.
+  const ZONE = [0.6, 0.9], BAND = [0.69, 0.81];
+  const gauge = { on: false, v: 0, x: 0, y: 0, shake: 0, hot: 0, warn: false, arrow: 0 };
+  const HUD = { top: (env.hud && env.hud.top) || 0, bottom: (env.hud && env.hud.bottom) || 0 };
   const ink = document.createElement('canvas');
   ink.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
   host.appendChild(ink);
   const ictx = ink.getContext('2d'), INK_DPR = Math.min(window.devicePixelRatio || 1, 2);
   let inkOn = false;
-  function sizeInk() { ink.width = Math.round(W * INK_DPR); ink.height = Math.round(H * INK_DPR); }
+  function sizeInk() { ink.width = Math.round(W * INK_DPR); ink.height = Math.round(H * INK_DPR); inkOn = true; }
   sizeInk();
+  // What the gauge is pinned to (a point of the world), its value and how far above the point
+  // it is drawn (px). The screen's own rows (the score, the coach's line) lie over the top of
+  // the picture: where the gauge of a shot or a pass would be under them, the whole picture is
+  // moved down to clear them. That is a shift of the lens, not a camera move, and within a
+  // moment it only grows, so the picture never bobs.
+  const pin = { at: V(), v: 0, lift: 0, arrow: 0, shift: false }, lens = { v: 0, want: 0, snap: false, on: false }, GAUGE_CLEAR = 54;
+  function gaugePin() {
+    if (S.shotKind) {
+      if (S.phase !== 'intro' && S.phase !== 'aim') return null;
+      pin.at.set(0, GH, GOAL_Z); pin.v = S.run ? S.run.g : 0; pin.lift = 52; pin.arrow = 0; pin.shift = true;
+    } else if (S.kind === 'pass') {
+      const x = P.mates[P.open]; if (!x || (S.phase !== 'pass-intro' && S.phase !== 'pass')) return null;
+      pin.at.copy(x.m.position).setY(1.9); pin.v = tri(P.t, PASS_PERIOD); pin.lift = 48; pin.arrow = 0; pin.shift = true;
+    } else {
+      if (!D.active || S.phase !== 'defend') return null;
+      // over the forward's head, then out to the side he drops his shoulder to, with an arrow in it
+      const k = smooth(0, 1, D.dip);
+      pin.at.set(D.x + D.s * 0.85 * k, 1.95 - 0.55 * k, D.z); pin.v = defTiming(heroM.position.z - D.z) / 1000; pin.lift = 44 * (1 - k); pin.arrow = D.s * k; pin.shift = false;
+    }
+    return pin;
+  }
+  function placeGauge(p, show) {
+    tmp.copy(p.at).project(camera);
+    const top = HUD.top + GAUGE_CLEAR, py = (-tmp.y * 0.5 + 0.5) * H - p.lift;
+    if (p.shift) lens.want = Math.max(lens.want, clamp(top - (py - lens.v), 0, H * 0.09));
+    const x = clamp((tmp.x * 0.5 + 0.5) * W, 50, W - 50), y = clamp(py, top, H - HUD.bottom - 70);
+    const was = gauge.on; gauge.on = show && tmp.z < 1; gauge.v = p.v; gauge.arrow = p.arrow;
+    // it follows what it is pinned to without trembling with every step he takes
+    if (was && gauge.on) { gauge.x += (x - gauge.x) * 0.35; gauge.y += (y - gauge.y) * 0.35; } else { gauge.x = x; gauge.y = y; if (!was) gauge.hot = 0; }
+  }
+  function updateLens(rdt) {
+    if (lens.snap) { lens.v = lens.want; lens.snap = false; } else lens.v += (lens.want - lens.v) * Math.min(1, rdt * 5);
+    if (lens.v > 0.3) { camera.setViewOffset(W, H, 0, -lens.v, W, H); lens.on = true; }
+    else if (lens.on) { camera.clearViewOffset(); lens.on = false; lens.v = 0; }
+  }
+  function drawGauge(rdt) {
+    const R = 27, a0 = -Math.PI / 2, ang = (p) => a0 + p * Math.PI * 2, v = clamp(gauge.v, 0, 1);
+    const inZone = v >= ZONE[0] && v <= ZONE[1], inBand = v >= BAND[0] && v <= BAND[1];
+    gauge.hot += ((inZone ? 1 : 0) - gauge.hot) * Math.min(1, rdt * 14);
+    if (gauge.shake > 0) gauge.shake = Math.max(0, gauge.shake - rdt);
+    const x = gauge.x + (gauge.shake > 0 ? Math.sin(gauge.shake * 60) * 5 * (gauge.shake / 0.35) : 0), y = gauge.y, k = 1 + gauge.hot * 0.14 + (inBand ? 0.06 : 0);
+    // the hand: lime until the white, white in it, red once it is past (or when a pass has been held too long)
+    const late = gauge.warn || v > ZONE[1], tone = late ? '#FF7A66' : inZone ? '#ffffff' : '#CFFD5C';
+    ictx.save(); ictx.translate(x, y); ictx.scale(k, k);
+    ictx.fillStyle = 'rgba(13,13,13,0.7)'; ictx.beginPath(); ictx.arc(0, 0, R + 10, 0, 7); ictx.fill();
+    if (gauge.hot > 0.02) { ictx.lineWidth = 3; ictx.strokeStyle = `rgba(207,253,92,${(gauge.hot * 0.85).toFixed(2)})`; ictx.beginPath(); ictx.arc(0, 0, R + 11.5, 0, 7); ictx.stroke(); }   // now
+    ictx.lineWidth = 8; ictx.lineCap = 'butt';
+    ictx.strokeStyle = 'rgba(255,255,255,0.18)'; ictx.beginPath(); ictx.arc(0, 0, R, 0, 7); ictx.stroke();
+    ictx.strokeStyle = `rgba(255,255,255,${(0.62 + gauge.hot * 0.38).toFixed(2)})`; ictx.beginPath(); ictx.arc(0, 0, R, ang(ZONE[0]), ang(ZONE[1])); ictx.stroke();
+    ictx.lineWidth = 12; ictx.strokeStyle = '#ffffff'; ictx.beginPath(); ictx.arc(0, 0, R, ang(BAND[0]), ang(BAND[1])); ictx.stroke();
+    ictx.lineWidth = 4.5; ictx.lineCap = 'round'; ictx.strokeStyle = tone; ictx.globalAlpha = 0.9;
+    if (v > 0.004) { ictx.beginPath(); ictx.arc(0, 0, R - 10, a0, ang(v)); ictx.stroke(); }
+    ictx.globalAlpha = 1; ictx.fillStyle = tone; ictx.strokeStyle = 'rgba(13,13,13,0.9)'; ictx.lineWidth = 2;
+    ictx.beginPath(); ictx.arc(Math.cos(ang(v)) * R, Math.sin(ang(v)) * R, inZone ? 8.5 : 7, 0, 7); ictx.fill(); ictx.stroke();
+    if (gauge.arrow) { // the way to slide: a chevron in the middle
+      const sgn = gauge.arrow > 0 ? 1 : -1, a = Math.min(1, Math.abs(gauge.arrow));
+      ictx.globalAlpha = a; ictx.strokeStyle = late ? '#FF7A66' : inZone ? '#ffffff' : '#CFFD5C'; ictx.lineWidth = 5; ictx.lineCap = 'round'; ictx.lineJoin = 'round';
+      ictx.beginPath(); ictx.moveTo(-sgn * 4, -8); ictx.lineTo(sgn * 5, 0); ictx.lineTo(-sgn * 4, 8); ictx.stroke(); ictx.globalAlpha = 1;
+    }
+    ictx.restore();
+  }
   function drawInk(rdt) {
     if (!stroke && ghost && (ghost.a -= rdt * 4) <= 0) ghost = null;
     const s = stroke || ghost;
-    if (!s) { if (inkOn) { ictx.setTransform(1, 0, 0, 1, 0, 0); ictx.clearRect(0, 0, ink.width, ink.height); inkOn = false; } return; }
+    if (!s && !gauge.on) { if (inkOn) { ictx.setTransform(1, 0, 0, 1, 0, 0); ictx.clearRect(0, 0, ink.width, ink.height); inkOn = false; } return; }
     inkOn = true;
     ictx.setTransform(INK_DPR, 0, 0, INK_DPR, 0, 0); ictx.clearRect(0, 0, W, H);
+    if (gauge.on) drawGauge(rdt);
+    if (!s) return;
     const pts = s.pts, n = pts.length, a = stroke ? 1 : ghost.a;
     if (n < 2) return;
     ictx.lineCap = 'round'; ictx.lineJoin = 'round'; ictx.lineWidth = 9; ictx.strokeStyle = `rgba(${s.rgb || '255,255,255'},${(0.55 * a).toFixed(3)})`;
     ictx.beginPath(); ictx.moveTo(pts[0].x, pts[0].y); for (let i = 1; i < n; i++) ictx.lineTo(pts[i].x, pts[i].y); ictx.stroke();
     ictx.fillStyle = `rgba(255,255,255,${(0.3 * a).toFixed(3)})`; ictx.beginPath(); ictx.arc(pts[n - 1].x, pts[n - 1].y, 16, 0, 7); ictx.fill();
   }
-  // TV-style cut: fade to black, reset the scene, fade back (game clock, so tests stay in step)
+  // TV-style cut: fade to black, change the scene, fade back (game clock, so tests stay in
+  // step). Cuts asked for while one is fading out all happen at its black frame, in order: a
+  // new moment that starts as the last one's cut is under way is never lost.
   const cutEl = document.createElement('div');
   cutEl.style.cssText = 'position:absolute;inset:0;background:#050607;opacity:0;pointer-events:none';
   host.appendChild(cutEl);
-  const cut = { v: 0, dir: 0, fn: null };
-  function cutTo(fn) { cut.dir = 1; cut.fn = fn; }
+  const cut = { v: 0, dir: 0, fns: [] };
+  function cutTo(fn) { cut.fns.push(fn); if (cut.dir <= 0) cut.dir = 1; }
   function updateCut(rdt) {
     if (!cut.dir) return;
     cut.v += (rdt / 0.2) * cut.dir;
-    if (cut.dir > 0 && cut.v >= 1) { cut.v = 1; cut.dir = -1; const fn = cut.fn; cut.fn = null; if (fn) fn(); }
+    if (cut.dir > 0 && cut.v >= 1) { cut.v = 1; cut.dir = -1; for (const fn of cut.fns.splice(0)) fn(); }
     else if (cut.dir < 0 && cut.v <= 0) { cut.v = 0; cut.dir = 0; }
     cutEl.style.opacity = cut.v.toFixed(3);
   }
+  /** The camera is put where it is going, at once (a hard cut, or the first frame of a moment). */
+  function snapCam() { camPos.copy(camTarget.pos); camLook.copy(camTarget.look); S.camCuts++; }
+  function snapFov(fov) { fovTarget = fov; camera.fov = fov; camera.updateProjectionMatrix(); }
 
-  // -------------------------------------------------------------- shot moment (and free kick)
+  // -------------------------------------------------------------- shot moment (and free kick, penalty)
+  // Real seconds of a shot's gauge: up to the white, through it, and past it to the end. The
+  // striker is on his way to the ball all the while, and his run is tied to the gauge: he is
+  // one stride from the ball when it runs out.
+  const SHOT_T = [0.9, 1.4, 0.5];
   function setupShot(m, first) {
     setPhase('intro');
     const freekick = m.kind === 'freekick';
@@ -691,9 +810,8 @@ export function createMatch(env) {
     shot.R.copy(B0).sub(off).setY(0);
     // swipe controls: he is already on his way to the ball, in slow motion, while the player draws the shot
     const back = S.swipe ? SWIPE.RUN : 1.8;
-    // (he comes from just left of the ball's line: from further out he was outside a phone's narrow picture until the last stride)
-    shot.start.copy(shot.R).addScaledVector(shot.dir, -back).addScaledVector(shot.right, S.swipe ? -0.45 : -0.32);
-    shot.ctrl.copy(shot.R).addScaledVector(shot.dir, -back / 2).addScaledVector(shot.right, -0.08);
+    shot.start.copy(shot.R).addScaledVector(shot.dir, -back).addScaledVector(shot.right, S.swipe ? -0.5 : -0.32);
+    shot.ctrl.copy(shot.R).addScaledVector(shot.dir, -back / 2).addScaledVector(shot.right, -0.1);
     ballHolder.position.copy(B0);
     heroM.position.copy(shot.start); heroM.rotation.set(0, Math.atan2(B0.x - shot.start.x, B0.z - shot.start.z) * 0.5 + shot.yaw * 0.5, 0);
     hero.snap('idle', { from: Math.random() * 3 });
@@ -701,7 +819,7 @@ export function createMatch(env) {
     S.keeperAt = [S.drill ? 60 : B0.x * 0.12, GOAL_Z - 0.35, B0.clone()]; keeper.reset(...S.keeperAt);   // target practice: nobody in goal
     aim.set(B0.x < -1 ? 1.4 : B0.x > 1 ? -1.4 : 1.4, 1.3); reticle.position.set(aim.x, aim.y, GOAL_Z - 0.05);
     reticle.scale.setScalar(freekick ? 1.7 : 1); S.reticleScale = freekick ? 1.7 : 1;
-    S.aimed = false;
+    S.aimed = false; S.charging = false;
     if (freekick) {
       // the wall stands WALL_GAP from the ball on the line to the goal centre, shoulder to shoulder
       S.wall = true;
@@ -714,183 +832,244 @@ export function createMatch(env) {
       S.wallFrac = WALL_GAP / B0.distanceTo(V(0, 1, GOAL_Z));
     }
     const camAim = shotCam();
-    if (first) { camPos.set(B0.x + 7, 2.2, B0.z + 2.5); camLook.set(0, 1, GOAL_Z); }
-    else if (!S.drill) { camPos.copy(camAim.pos).addScaledVector(shot.dir, -1.4).add(V(0, 0.35, 0)); camLook.copy(camAim.look); }
+    if (first) { camTo(V(B0.x + 7, 2.2, B0.z + 2.5), V(0, 1, GOAL_Z)); snapCam(); }
+    else if (!S.drill) { camTo(camAim.pos.clone().addScaledVector(shot.dir, -1.4).add(V(0, 0.35, 0)), camAim.look); snapCam(); }
     camTo(camAim.pos, camAim.look, S.drill && !first ? 4.5 : 1.8);   // a drill's next ball: the camera swings back, no cut
-    later(S.drill ? (first ? 1.0 : 0.3) : first ? 1.5 : 1.1, () => { if (!S.drill || first) sfx('whistle_start', 0.6); setPhase('aim'); if (S.swipe) { beginRun(true); const e = S.early && readStroke(S.early.s, S.early.t); S.early = null; if (e) emitShot(e, false); } else reticle.visible = true; });
+    later(S.drill ? (first ? 1.0 : 0.3) : first ? 1.5 : 1.1, () => {
+      if (!S.drill || first) sfx('whistle_start', 0.6);
+      setPhase('aim'); IN.state = 'open';
+      if (!S.swipe) { reticle.visible = true; return; }
+      beginRun(true);
+      // a shot drawn while the moment was still opening goes off at the whistle; a finger still down carries on drawing
+      const e = S.early && readStroke(S.early.s); S.early = null;
+      if (e) commitShot(e, false);
+    });
   }
+  // From behind and well above the ball. A phone held upright sees a strip of the pitch barely
+  // 25° wide: from close behind the striker his back was half the picture, and from a side
+  // lane he was half out of it. From up here the goal is across the top, the ball below the
+  // middle, and he runs into the picture from underneath and is small by the time he strikes.
   function shotCam() {
-    // swipe controls: starts further back and closes in with him as the time runs down
-    const far = S.wall ? 1.6 : 0, back = S.swipe && (S.phase === 'intro' || S.phase === 'aim') ? SWIPE.DOLLY * (S.run ? 1 - S.run.s / S.run.hold : 1) : 0;
-    const pos = shot.B0.clone().addScaledVector(shot.dir, -5.0 - far - back).addScaledVector(shot.right, 0.05 + back * 0.15).setY(2.0 + far * 0.25 + back * 0.2);
-    if (camera.aspect < 0.7) pos.addScaledVector(shot.dir, -0.4);
-    const look = shot.B0.clone().lerp(V(0, 0, GOAL_Z), 0.6).setY(0.85);
+    const far = S.wall ? 1.2 : 0, run = S.run && (S.phase === 'aim' || S.phase === 'runup') ? S.run.s / S.run.hold : S.phase === 'intro' ? 0 : 1;
+    const back = 7.5 + far + (S.swipe ? SWIPE.DOLLY * (1 - Math.min(1, run)) : 0);
+    const pos = shot.B0.clone().addScaledVector(shot.dir, -back).setY(3.8 + far * 0.3);
+    // the whole goal mouth across the picture, however narrow the screen
+    const goalC = tmp2.set(0, 1, GOAL_Z), need = fitDist(GW / 2 + 0.2, 0, 60) - pos.distanceTo(goalC);
+    if (need > 0) pos.addScaledVector(shot.dir, -need).setY(pos.y + need * 0.25);
+    const look = shot.B0.clone().lerp(V(0, 0, GOAL_Z), 0.66).setY(0.3);
     return { pos, look };
   }
 
-  // input. Swipe controls (m.swipe): one stroke per moment. A shot is drawn from anywhere on
+  // input. Swipe controls (m.swipe): one answer per moment. A shot is drawn from anywhere on
   // the screen toward the goal: the stroke, carried over from the ball, points at the spot,
-  // its length lifts the ball, the speed of the finger as it lets go is the power and its bow
-  // the curl. A pass or a slide is a stroke to one side. Tap controls (assisted shots, screen
-  // readers): tap or drag on the goal to aim, the buttons of the screen do the rest.
+  // its length lifts the ball, its bow is the curl, and the moment it is let go is the power
+  // (the gauge over the goal: white is a clean strike). A pass or a slide is a stroke to one
+  // side; a pass can also be a tap on the teammate. Tap controls (assisted shots, screen
+  // readers): tap or drag on the goal to aim, the buttons of the screen do the rest (act()).
   const ray = new THREE.Raycaster(), ndc = V2(), goalPlane = new THREE.Plane(V(0, 0, -1), GOAL_Z - 0.05), hit = V();
   function aimAt(ev) {
-    if (S.phase !== 'aim' || S.charging) return;
+    if (S.phase !== 'aim' || S.charging || IN.state !== 'open') return;
     const r = canvas.getBoundingClientRect();
     ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1); ray.setFromCamera(ndc, camera);
     if (ray.ray.intersectPlane(goalPlane, hit)) {
       aim.set(clamp(hit.x, -GW / 2, GW / 2), clamp(hit.y, 0.15, GH));
-      if (!S.aimed) { S.aimed = true; on.aimed(); }
+      if (!S.aimed) { S.aimed = true; emit('aimed'); }
     }
   }
   let stroke = null, ghost = null, dragging = false;
   const INK = { weak: '155,191,67', good: '255,255,255', perfect: '255,255,255', over: '255,122,102' };
   const at = (e) => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top, t: performance.now() }; };
-  /** A shot stroke as { x, y } on the goal plane, power 0..1000 and curl; null for a tap or a stroke away from the goal. */
-  function readStroke(s, now) {
+  function dropStroke(fade = false) { if (stroke && fade) ghost = { pts: stroke.pts, rgb: stroke.rgb, a: 1 }; else if (!fade) ghost = null; stroke = null; dragging = false; }
+  /** The power of a shot let go now, 0..1000: where the gauge is. A flick before the white is still a clean strike (nobody is punished for being quick); past the white it is a late one. */
+  const shotPower = () => Math.round(clamp(S.run ? S.run.g : 0.75, ZONE[0], 1) * 1000);
+  /** A shot stroke as { x, y } on the goal plane, with its curl and the power right now; null for a tap or a stroke away from the goal. */
+  function readStroke(s) {
     const a = s.pts[0], b = s.pts[s.pts.length - 1], dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
     if (len < SWIPE.MIN || dy > -Math.max(SWIPE.MIN * 0.6, len * 0.2)) return null;
     const bs = tmp.copy(shot.B0).project(camera), bx = (bs.x * 0.5 + 0.5) * W, by = (-bs.y * 0.5 + 0.5) * H;
     // The stroke is carried on from the ball the way it points: K times its length, and never
     // short of the foot of the goal. A quick short flick is a low shot into the corner it
-    // points at (it used to roll at the keeper, whatever its direction); a longer one lifts.
+    // points at; a longer one lifts.
     const low = (-tmp.set(0, SWIPE.LOW, GOAL_Z).project(camera).y * 0.5 + 0.5) * H;
     const k = Math.max(SWIPE.K, (low - by) / dy);
     ndc.set(((bx + dx * k) / W) * 2 - 1, -((by + dy * k) / H) * 2 + 1); ray.setFromCamera(ndc, camera);
     const ok = ray.ray.intersectPlane(goalPlane, hit);
     const x = clamp(ok ? hit.x : -Math.sign(ndc.x) * GW, -GW / 2, GW / 2), y = clamp(ok ? hit.y : GH, 0.15, GH);
-    // power: how fast the finger is going as it lets go (a stroke that stops before it lifts is a weak one)
-    let p = a; for (const q of s.pts) if (q.t >= now - SWIPE.LAST) { p = q; break; }
-    const moved = s.pts.find((q) => Math.hypot(q.x - a.x, q.y - a.y) > 6) || a;
-    const v = Math.max(Math.hypot(b.x - p.x, b.y - p.y) / Math.max(0.03, (now - p.t) / 1000), 0.8 * len / Math.max(0.06, (now - moved.t) / 1000));
-    const power = swipePower(v);
     const m = s.pts[s.pts.length >> 1], bow = ((m.x - a.x) * dy - (m.y - a.y) * dx) / len;
-    return { x, y, power, curl: clamp(bow / 55, -1.3, 1.3) };
+    return { x, y, power: shotPower(), curl: clamp(bow / 55, -1.3, 1.3) };
   }
   function previewShot() {
-    const r = readStroke(stroke, performance.now());
+    const r = readStroke(stroke);
     if (!r) { reticle.visible = false; stroke.rgb = null; return; }
     const q = timingGrade(r.power / 1000);
     aim.set(r.x, r.y); if (!reticle.visible) { reticle.position.set(r.x, r.y, GOAL_Z - 0.05); reticle.visible = true; }
-    toneReticle(q); stroke.rgb = INK[q];
+    toneReticle(q === 'over' ? 'over' : S.run && S.run.g >= ZONE[0] ? 'good' : null); stroke.rgb = INK[q];
   }
-  /** Hands the shot to the screen (it asks the engine and calls shoot()). `late`: the time ran out. */
-  function emitShot(r, late) {
-    S.swiped = true; aim.set(r.x, r.y);
+  /**
+   * The shot is taken: he goes for the ball at once, and the screen is told (it asks the
+   * engine and answers with shoot()). r: { x, y } on the goal plane, power 0..1000, curl.
+   * `late`: the time ran out. `silent`: the screen already knows (it called shoot() itself).
+   */
+  function commitShot(r, late, more, silent) {
+    if (IN.state !== 'open' || S.phase !== 'aim') return;
+    aim.set(r.x, r.y);
     const a = api.aim();
     if (S.drill) S.drillAt = drillNow();
-    on.swipe({ kind: 'shot', aim: a.aim, lift: a.lift, power: r.power, curl: r.curl, late: !!late, ...(S.drill && { t: S.drillAt }) });
+    reticle.position.set(aim.x, aim.y, GOAL_Z - 0.05); reticle.visible = true; toneReticle(null);
+    dropStroke(true);
+    if (!S.run) beginRun(false);
+    setPhase('runup');
+    const q = late ? 'weak' : timingGrade(r.power / 1000);
+    S.grade = q;
+    if (!(more && more.assisted)) emit('grade', q);
+    commit({ kind: 'shot', aim: a.aim, lift: a.lift, power: r.power, curl: r.curl || 0, late: !!late, ...(S.drill && { t: S.drillAt }), ...more }, silent);
   }
   function expireShot() {
-    if (S.swiped) return;
-    const s = stroke, r = s ? readStroke(s, performance.now()) : null;
-    if (s) { ghost = { pts: s.pts, rgb: s.rgb, a: 1 }; stroke = null; }
-    emitShot(r || { x: clamp(shot.B0.x * 0.1, -1, 1), y: 0.5, power: 300, curl: 0 }, true);
+    if (IN.state !== 'open') return;
+    const r = stroke ? readStroke(stroke) : null;
+    commitShot({ ...(r || { x: clamp(shot.B0.x * 0.1, -1, 1), y: 0.5, curl: 0 }), power: 300 }, true);
   }
-  function sideSwipe() {
-    const a = stroke.pts[0], b = stroke.pts[stroke.pts.length - 1], dx = b.x - a.x, dy = b.y - a.y;
-    if (stroke.sent || Math.abs(dx) < SWIPE.SIDE || Math.abs(dx) < Math.abs(dy) * 0.35) return;
-    stroke.sent = true;
-    on.swipe({ kind: 'side', side: dx < 0 ? 'left' : 'right', timing: api.timing() });
+  /** A stroke to one side, or (pass) a tap on a teammate: 'left' | 'right' | null. */
+  function sideOf(s, up) {
+    const a = s.pts[0], b = s.pts[s.pts.length - 1], dx = b.x - a.x, dy = b.y - a.y;
+    // a pass is drawn toward a teammate, and they stand up the pitch: anything that leans to a side counts
+    const lean = S.kind === 'pass' ? 0.2 : 0.35, min = S.kind === 'pass' ? 20 : SWIPE.SIDE;
+    if (Math.abs(dx) >= min && Math.abs(dx) >= Math.abs(dy) * lean) return dx < 0 ? 'left' : 'right';
+    if (up && S.kind === 'pass' && Math.hypot(dx, dy) < 14) { // a tap: on (or near) which of them?
+      let best = null, bd = Math.max(64, W * 0.2);
+      for (const side of ['left', 'right']) {
+        const x = P.mates[side]; if (!x) continue;
+        const q = tmp.copy(x.m.position).setY(1).project(camera), d = Math.hypot((q.x * 0.5 + 0.5) * W - b.x, ((-q.y * 0.5 + 0.5) * H - b.y) * 0.6);
+        if (d < bd) { bd = d; best = side; }
+      }
+      return best;
+    }
+    return null;
   }
-  const onDown = (e) => {
+  function sideSwipe(up) {
+    if (!stroke || IN.state !== 'open') return;
+    const side = sideOf(stroke, up); if (!side) return;
+    // taken as the answer (the stroke fades out), or not one yet (too early to slide): the finger may go on from where it is
+    if (!(S.kind === 'pass' ? commitPass(side) : commitSlide(side)) && stroke) stroke.pts.splice(0, stroke.pts.length - 1);
+  }
+  // (a handler that throws must not reach the page's error handler: in the WebView that ends the 3D match)
+  const guard = (what, fn) => (e) => { try { fn(e); } catch (x) { log(what, x); dropStroke(); } };
+  const onDown = guard('pointerdown', (e) => {
     if (PD && PD.type === 'isik') { podTap(e); return; }         // ışık avı: taps go to the lamps
     if (S.phase === 'replay') { done(); return; }                // a tap skips the replay
     if (!S.swipe) { dragging = true; aimAt(e); return; }
-    // a shot may be drawn while the moment is still opening: it is kept and goes off at the whistle
+    // a finger that was lost (the browser never said it lifted) does not block the next one
+    if (stroke && performance.now() - stroke.pts[stroke.pts.length - 1].t > 700) dropStroke();
+    // a shot may be drawn while the moment is still opening: it is kept and goes off at the whistle.
     // A finger that is already down when a pass or a defense opens counts too: its stroke is
-    // read from where it is at the whistle (it used to be ignored until it was lifted, and the
-    // moment went by without an answer).
+    // read from where it is at the whistle.
     const early = (S.phase === 'intro' && S.shotKind) || S.phase === 'pass-intro' || S.phase === 'defend-intro';
-    if (stroke || S.swiped || (!early && S.phase !== 'aim' && S.phase !== 'pass' && S.phase !== 'defend')) return;
+    if (stroke || !M.live || (IN.state !== 'open' && !early)) return;
     S.early = null;
-    stroke = { id: e.pointerId, pts: [at(e)], sent: false, rgb: null }; ghost = null;
-  };
-  const onMove = (e) => {
+    stroke = { id: e.pointerId, pts: [at(e)], rgb: null }; ghost = null;
+    try { canvas.setPointerCapture(e.pointerId); } catch (x) { /* a synthetic or already released pointer */ }
+  });
+  const onMove = guard('pointermove', (e) => {
     if (!S.swipe) { if (dragging) aimAt(e); return; }
     if (!stroke || e.pointerId !== stroke.id) return;
     stroke.pts.push(at(e)); if (stroke.pts.length > 240) stroke.pts.splice(1, 1);
+    if (IN.state !== 'open') return;
     if (S.phase === 'aim') previewShot();
     else if (S.phase === 'pass' || S.phase === 'defend') {
       if (!stroke.live) { stroke.live = true; stroke.pts.splice(0, stroke.pts.length - 2); }   // what it did before the whistle does not count
-      sideSwipe();
+      sideSwipe(false);
     }
-  };
-  const onUp = (e) => {
+  });
+  const onUp = guard('pointerup', (e) => {
     dragging = false;
     if (!stroke || e.pointerId !== stroke.id) return;
-    const s = stroke; stroke = null; ghost = { pts: s.pts, rgb: s.rgb, a: 1 };
-    if (e.type === 'pointerup' && S.phase === 'intro') { S.early = { s, t: performance.now() }; return; }
-    if (e.type !== 'pointerup' || S.phase !== 'aim' || S.swiped) { if (!S.swiped) reticle.visible = false; return; }
-    const r = readStroke(s, performance.now());
-    if (r) emitShot(r, false); else reticle.visible = false;
-  };
+    const s = stroke, lifted = e.type === 'pointerup';
+    if (lifted && S.phase === 'intro' && S.shotKind) { dropStroke(true); S.early = { s }; return; }
+    if (lifted && IN.state === 'open') {
+      if (S.phase === 'aim') { const r = readStroke(s); if (r) { commitShot(r, false); return; } }
+      else if (S.phase === 'pass' || S.phase === 'defend') sideSwipe(true);
+    }
+    if (IN.state === 'open' && S.shotKind) reticle.visible = false;
+    dropStroke(true);
+  });
+  const onLost = guard('blur', () => { if (stroke && IN.state === 'open' && S.shotKind) reticle.visible = false; dropStroke(true); });
   canvas.addEventListener('pointerdown', onDown);
   window.addEventListener('pointermove', onMove);
   window.addEventListener('pointerup', onUp);
   window.addEventListener('pointercancel', onUp);
+  window.addEventListener('blur', onLost);
 
-  /** The player's shot, as told by the engine: power 0..1, outcome and where the ball went. */
-  function shoot({ power, outcome, x, y, perfect, assisted, curl, drill }) {
-    if (S.phase !== 'aim') return;
-    S.drillShot = drill || null;
-    setPhase('runup'); reticle.visible = false; toneReticle(null);
-    if (stroke) { ghost = { pts: stroke.pts, rgb: stroke.rgb, a: 1 }; stroke = null; }
-    let q = timingGrade(power);
-    if (assisted) q = 'good';
-    else if (perfect) q = 'perfect';
-    else if (q === 'perfect') q = 'good';
-    if (!assisted) on.grade(q);
-    const t = shotTarget(outcome, x, y);
-    S.central = Math.abs(t.at.x - keeper.root.position.x) < 1.2;
-    S.perfect = !!perfect;
-    launch({ from: shot.B0, target: t.at, power, q, outcome: t.kind, by: 'us', curl });
-    if (!S.run) beginRun(false);
-    keeper.hop();
+  /**
+   * The screen's buttons (assisted shot, screen readers, the keyboard): the same answers as
+   * the strokes, read here so that the timing is the scene's own at the instant it arrives.
+   * { kind: 'shot', power 0..1000, assisted? } shoots where the reticle is; { kind: 'side', side }.
+   */
+  function act(a) {
+    if (!M.live || IN.state !== 'open' || !a) return;
+    if (a.kind === 'shot' && S.phase === 'aim') { S.charging = false; commitShot({ x: aim.x, y: aim.y, power: clamp(Math.round(a.power ?? shotPower()), 0, 1000), curl: 0 }, false, a.assisted ? { assisted: true } : undefined); }
+    else if (a.kind === 'side' && S.phase === 'pass') commitPass(a.side);
+    else if (a.kind === 'side' && S.phase === 'defend') commitSlide(a.side);
   }
-  // run-up: three quick strides into the kick. He moves along the curve at the speed his
-  // boots push the turf back (arc length, not curve parameter), so they never skate.
-  // slow (swipe controls): he runs while the player draws the shot, the world slowed so that
-  // he is a stride from the ball when the time is up; the shot lets him run on at full speed
+
+  /** The engine's verdict on the shot: power 0..1, outcome and where the ball went. */
+  function shoot(v) {
+    // called without an answer from here (a caller that read the aim itself): the call is the answer
+    if (IN.state === 'open' && S.phase === 'aim' && S.shotKind) commitShot({ x: aim.x, y: aim.y, power: Math.round(v.power * 1000), curl: v.curl }, false, v.assisted ? { assisted: true } : undefined, true);
+    if (IN.state !== 'sent' || !S.shotKind) return;
+    IN.state = 'told';
+    S.drillShot = v.drill || null;
+    const t = shotTarget(v.outcome, v.x, v.y);
+    S.central = Math.abs(t.at.x - keeper.root.position.x) < 1.2;
+    S.perfect = !!v.perfect;
+    launch({ from: shot.B0, target: t.at, power: v.power, q: v.assisted ? 'good' : S.grade || timingGrade(v.power), outcome: t.kind, by: 'us', curl: v.curl });
+  }
+  // run-up: quick strides into the kick. He moves along the curve at the speed his boots push
+  // the turf back (arc length, not curve parameter), so they never skate.
+  // slow (swipe controls): he runs while the player draws the shot, and the gauge is his run:
+  // the world is slowed by exactly what puts him where the gauge says (it used to ease toward a
+  // speed, which at 30 frames a second left him at the ball before the time was up). The shot
+  // lets him run on at full speed.
+  const RUN_V = () => heroRun.ground * 1.35;
+  const runV = (t, sprint) => RUN_V() * (sprint ? 1.25 : 1) * Math.min(1, 0.25 + t / 0.32);   // the first stride accelerates
   function beginRun(slow) {
     const lut = [0]; let pp = shot.start.clone();
     for (let i = 1; i <= 40; i++) { const q2 = runPoint(i / 40); lut.push(lut[i - 1] + q2.distanceTo(pp)); pp = q2; }
-    S.run = { t: 0, s: 0, lut, hold: Infinity, scale: 1, win: 0, real: 0 }; S.stride = null;
-    if (slow) {
-      const vmax = heroRun.ground * 1.35, hold = Math.max(0.3, lut[40] - strideLen(vmax) - 0.06);
-      let t = 0, d = 0; while (d < hold && t < 3) { d += vmax * Math.min(1, 0.25 + t / 0.32) / 120; t += 1 / 120; }
-      const win = SWIPE.WINDOW * (reduced ? 1.6 : 1);
-      Object.assign(S.run, { hold, scale: t / win, win });
-    }
+    const hold = Math.max(0.3, lut[40] - strideLen(RUN_V() * 1.25) - 0.08);
+    S.run = { t: 0, s: 0, lut, hold, g: 0, real: 0, slow, T: SHOT_T.map((x) => x * (reduced ? 1.6 : 1)) }; S.stride = null;
     hero.play('run', { fade: 0.12, speed: 0.4 }); heroFeet.stepNow(0.16, 0.05);   // first step: both boots leave the stance, none drags
   }
+  const shotGauge = (r) => { const [a, b, c] = r.T, t = r.real; return t < a ? (ZONE[0] * t) / a : t < a + b ? ZONE[0] + ((ZONE[1] - ZONE[0]) * (t - a)) / b : Math.min(1, ZONE[1] + ((1 - ZONE[1]) * (t - a - b)) / c); };
   function runPoint(u) { const a = 1 - u; return V().addScaledVector(shot.start, a * a).addScaledVector(shot.ctrl, 2 * a * u).addScaledVector(shot.R, u * u); }
   function updateRunup(dt) {
-    const r = S.run; r.t += dt;
-    const v = heroRun.ground * 1.35 * Math.min(1, 0.25 + r.t / 0.32);   // first stride accelerates
+    const r = S.run, aiming = S.phase === 'aim'; r.t += dt;
+    const v = runV(r.t, !aiming);
+    const L = r.lut, total = L[L.length - 1], lastStep = total - strideLen(v);
     r.s += v * dt; if (hero.cur === hero.A.run) hero.A.run.timeScale = v / heroRun.ground;
-    const waiting = S.phase === 'aim';            // still the player's turn: he does not start the last stride
-    if (waiting) r.s = Math.min(r.s, r.hold);
-    const L = r.lut, total = L[L.length - 1]; let i = 1; while (i < L.length - 1 && L[i] < r.s) i++;
+    // still the player's turn, or the verdict is not in yet: he does not start the last stride
+    const waiting = aiming || IN.state !== 'told';
+    if (waiting) r.s = Math.min(r.s, aiming ? r.hold : lastStep - 0.02);
+    let i = 1; while (i < L.length - 1 && L[i] < r.s) i++;
     const u = r.s >= total ? 1 : (i - 1 + (r.s - L[i - 1]) / Math.max(1e-6, L[i] - L[i - 1])) / (L.length - 1);
     const a = 1 - u, p = runPoint(u);
     const tan = V().addScaledVector(shot.ctrl.clone().sub(shot.start), 2 * a).addScaledVector(shot.R.clone().sub(shot.ctrl), 2 * u);
     heroM.position.copy(p); heroM.rotation.y = Math.atan2(tan.x, tan.z);
-    if (waiting) { if (r.s >= r.hold) expireShot(); return; }
+    if (waiting) return;
     if (total - r.s <= strideLen(v) || u >= 1) { // last stride into the ball
       S.stride = Object.assign(lastStride(p, tan.normalize().multiplyScalar(v), shot.R), { y0: heroM.rotation.y, y1: heroM.rotation.y + wrapAngle(shot.yaw - heroM.rotation.y) });
       hero.play('kick', { fade: 0.08, loop: false, from: KICK_FROM, speed: KICK_STEP, then: 'idle' }); heroFeet.stepNow(STRIDE_A, 0.08, 'Left');
       setPhase('kick'); S.kickT = 0; S.kickAt = STRIDE_T;
-      camTo(shot.B0.clone().addScaledVector(shot.dir, -2.4).addScaledVector(shot.right, -1.4).setY(1.15), shot.B0.clone().addScaledVector(shot.dir, 3).setY(0.75), 3);
+      keeper.hop(); reticle.visible = false;
     }
   }
+  /** True while he has run as far as he can without knowing how the shot ends. */
+  const shotHeld = () => S.phase === 'runup' && S.run && S.run.s >= S.run.lut[40] - strideLen(runV(S.run.t, true)) - 0.03;
 
   // generic shot flight (ours, a teammate's or theirs) + keeper plan
   function launch({ from, target, power, q, outcome, by, curl: drawn }) {
     flight.outcome = outcome; flight.q = q; flight.by = by; flight.power = power;
     const dist = from.distanceTo(V(target.x, target.y, GOAL_Z));
     const D = lerp(0.95, 0.5, clamp(power, 0, 1)) * (q === 'weak' ? 1.15 : 1) * (dist / 7.5) ** 0.8;
-    flight.D = D; flight.u = 0; flight.mode = 'curve'; flight.resolved = false; flight.held = false; flight.through = false;
+    flight.D = D; flight.u = 0; flight.mode = 'curve'; flight.resolved = false; flight.held = false; flight.through = false; flight.grab = 0;
     flight.p0.copy(from); flight.p1.set(target.x, target.y, GOAL_Z);
     // a drawn shot bends the way the stroke bowed; otherwise a little either way
     // target practice: the bend is for show, so it is a small one. A ball that swings across a ring and lands beside it reads as a hit
@@ -902,20 +1081,24 @@ export function createMatch(env) {
       flight.c.y = Math.max(flight.c.y, need);
     }
     flight.spin.set(-18 - power * 14, curl * 10, 0);
-    // keeper plan: where his hands go, and how late
-    const kx = keeper.root.position.x;
-    let tx = target.x, ty = target.y, delay = 0.06;
+    // keeper plan: where his hands go, and how late. A save is made where the ball is as it
+    // reaches him (half a metre off the line), not where it would have crossed the line
+    const kx = keeper.root.position.x, uK = clamp(1 - 0.45 / Math.max(1, GOAL_Z - from.z), 0.5, 1), reach = bez(uK, V());
+    let tx = reach.x, ty = reach.y, delay = 0.06;
     if (outcome === 'goal') {
       const central = Math.abs(target.x - kx) < 1.3;
       // guessed the wrong way: always dives AWAY from the ball (a dive to its side would land on it)
       if (central) { tx = kx + (target.x > kx ? -1 : target.x < kx ? 1 : (Math.random() < 0.5 ? 1 : -1)) * 2.0; ty = 0.7 + Math.random() * 0.6; }
       else { tx = target.x - Math.sign(target.x - kx) * (0.65 + Math.random() * 0.35); ty = Math.max(0.3, target.y - 0.2); delay = 0.12; } // late and short
     } else if (outcome !== 'save') { tx = kx + (target.x - kx) * 0.6; ty = Math.min(target.y, 1.6); delay = 0.14; }
-    flight.keeper = { at: V(tx, ty, GOAL_Z - 0.45), delay, catch: outcome === 'save' && (q === 'weak' || Math.abs(target.x - kx) < 0.9) };
+    // he can only be so long in the air: on a long ball (a free kick, a weak shot) he waits and
+    // goes when the dive will meet it (he used to be on the turf with the ball still on its way)
+    const tc = clamp(D * uK - delay, 0.26, 0.6);
+    flight.keeper = { at: V(tx, ty, GOAL_Z - 0.45), tc, wait: Math.max(delay, D * uK - tc), uK, catch: outcome === 'save' && (q === 'weak' || Math.abs(target.x - kx) < 0.9) };
   }
   function keeperGo() {
-    const k = flight.keeper; const tc = Math.max(0.24, flight.D * 0.93 - k.delay);
-    keeper.start(k.at, tc, { catch: k.catch, beaten: flight.outcome === 'goal' });
+    const k = flight.keeper;
+    keeper.start(k.at, k.tc, { catch: k.catch, beaten: flight.outcome === 'goal' });
   }
 
   function resolve(kind) {
@@ -928,28 +1111,40 @@ export function createMatch(env) {
     const by = flight.by, ours = by !== 'them';
     const goal = kind === 'goal';
     setPhase('resolved');
-    on.result({ kind, by, q: flight.q, central: !!S.central, perfect: !!S.perfect });
+    emit('result', { kind, by, q: flight.q, central: !!S.central, perfect: !!S.perfect });
     if (S.drill) { // a drill ball: no crowd, no celebration, the next ball is waiting
       if (goal) { net.x = ballHolder.position.x; net.y = ballHolder.position.y; net.vel = 2.2; sfx('net', 0.5); }
       else if (kind === 'post') { sfx('post'); shake = reduced ? 0 : 0.08; }
       later(goal ? 0.4 : 0.6, done);
       return;
     }
+    // The ball and the keeper, from as far back as it takes to have both in the picture (it
+    // used to be the empty half of the net) but never from behind the man who struck it: his
+    // back would be the picture. Where both do not fit, the ball comes first.
+    // (A teammate's finish and their forward's shot are watched from behind, where the camera
+    // already is: it only closes in on the goal with its lens.)
+    const b = ballHolder.position, kp = keeper.b.Hips.getWorldPosition(V());
+    const room = Math.max(3.8, GOAL_Z - (flight.p0.z + 2.0)), close = by === 'us';
     if (goal) {
-      net.x = ballHolder.position.x; net.y = ballHolder.position.y; net.vel = 2.6; sfx('net');
-      camTo(V(ballHolder.position.x * 0.6, 1.5, GOAL_Z - 4.2), V(ballHolder.position.x * 0.8, 1.0, GOAL_Z + 1), 2.6);
+      net.x = b.x; net.y = b.y; net.vel = 2.6; sfx('net');
+      if (close) {
+        const bx = clamp(b.x, -GW / 2, GW / 2), sep = kp.x - bx, back = Math.min(room, fitDist(Math.abs(sep) / 2 + 1.0, 4.8, 9.5));
+        const half = Math.max(0.3, back / fitDist(1, 0, 1e9) - 0.8), mx = Math.abs(sep) / 2 <= half ? bx + sep / 2 : bx + Math.sign(sep) * half;
+        camTo(V(mx * 0.85, 1.7, GOAL_Z - back), V(mx, 0.85, GOAL_Z + 0.5), 3); fovTarget = 50;
+      }
       if (ours) {
         sfx('crowd_cheer'); buzz([30, 40, 60]); shake = reduced ? 0 : 0.18;
-        burst(V(ballHolder.position.x, 1.2, GOAL_Z + 0.6), 200, 5); fansCheer('us');
+        burst(V(b.x, 1.2, GOAL_Z + 0.6), 200, 5); fansCheer('us');
         const star = by === 'mate' ? S.mate : null;
         // the scorer starts celebrating now, off camera: the cheer clip opens with the arms
         // down, and a cut to a man standing still for half a second looked like a freeze
         (star ? star.a : hero).play('cheer', { fade: 0.3 });
         // TV cut to the scorer (a swoop across the pitch showed empty grass for half a second)
-        later(0.8, () => cutTo(() => {
+        later(0.9, () => cutTo(() => {
+          if (!M.live || S.phase !== 'resolved') return;
           setPhase('celebrate'); S.celebrateAt = simTime;
           S.star = star ? star.m : heroM;
-          celebrateCam(simTime); camPos.copy(camTarget.pos); camLook.copy(camTarget.look);
+          celebrateCam(simTime); snapCam(); snapFov(46);
           burst(V(S.star.position.x, 2.2, S.star.position.z + 0.3), 140, 4);
         }));
       } else {
@@ -960,33 +1155,32 @@ export function createMatch(env) {
     } else if (kind === 'save') {
       sfx('save'); buzz(25); shake = reduced ? 0 : 0.07;
       if (ours) { sfx('crowd_groan', 0.7); fansCheer('them', 0.6); } else { sfx('crowd_cheer', 0.7); fansCheer('us', 0.7); }
-      const kp = keeper.b.Hips.getWorldPosition(V()), side = flight.p1.x > keeper.root.position.x ? 1 : -1;
-      camTo(V(kp.x + side * 2.4, 1.5, GOAL_Z - 5.4), V(kp.x, 0.75, GOAL_Z - 0.3), 2.2);
+      const side = flight.p1.x > keeper.root.position.x ? 1 : -1;
+      if (close) camTo(V(kp.x + side * 1.6, 1.6, GOAL_Z - Math.min(5.6, room)), V(kp.x, 0.75, GOAL_Z - 0.3), 2.6);
     } else {
       if (kind === 'post') { sfx('post'); sfx('crowd_groan', 0.6); buzz([20, 30, 20]); shake = reduced ? 0 : 0.1; }
       else sfx(ours ? 'crowd_groan' : 'crowd_cheer', 0.6);
-      // back and up, the whole goal in the picture: the chasing camera stopped at the keeper's
-      // feet, and he got up into the lens
-      const b = ballHolder.position;
-      camTo(V(b.x * 0.35, 2.3, GOAL_Z - 7.5), V(b.x * 0.6, 1.0, GOAL_Z), 2.2);
+      // back and up, the side of the goal the ball went by in the picture
+      if (close) { camTo(V(b.x * 0.35, 2.3, GOAL_Z - Math.min(7.5, room + 0.4)), V(clamp(b.x, -GW / 2 - 0.5, GW / 2 + 0.5) * 0.75, 1.0, GOAL_Z), 2.4); fovTarget = 50; }
     }
-    if (goal && ours) later(3.0, () => cutTo(startReplay)); else later(goal ? 1.9 : kind === 'save' ? 2.2 : 1.8, done);
+    if (goal && ours) later(2.7, () => cutTo(startReplay)); else later(goal ? 1.3 : kind === 'save' ? 1.7 : 1.4, done);
   }
   // Our goal once more from beside the goal, in slow motion: the same flight and the same
   // dive, run again from the moment the keeper sets off. A tap skips it.
   const REPLAY_SLOW = 0.4;   // real speed until the ball is at the goal, then slow
   function startReplay() {
-    if (S.phase !== 'celebrate' && S.phase !== 'resolved') return;
+    if (!M.live || (S.phase !== 'celebrate' && S.phase !== 'resolved')) return;
     setPhase('replay');
     keeper.reset(...S.keeperAt);
-    flight.active = true; flight.mode = 'curve'; flight.resolved = false; flight.held = false;
-    flight.u = clamp(flight.keeper.delay / flight.D, 0, 0.3);
+    flight.active = true; flight.mode = 'curve'; flight.resolved = false; flight.held = false; flight.grab = 0;
+    flight.u = clamp(flight.keeper.wait / flight.D, 0, 0.6);
     bez(flight.u, ballHolder.position); trailPts.length = 0; trailFade = 1; net.amp = 0; net.vel = 0;
     keeperGo();
     // from the side the ball is not going to, so it comes across the picture into the far side of the net
     const side = flight.p1.x > 0.2 ? -1 : 1;
     camTo(V(side * 5.2, 1.5, GOAL_Z - 3.9), V(flight.p1.x * 0.3 - side * 0.4, 1.1, GOAL_Z - 0.1), 2);
-    camPos.copy(camTarget.pos); camLook.copy(camTarget.look); fovTarget = 46; shake = 0;
+    snapCam(); snapFov(46); shake = 0;
+    later(6, done);   // whatever happens in it, the replay ends
   }
 
   // a loose ball (cleared, overhit, won in a tackle): it drops, a bounce scrubs speed, then it
@@ -1004,18 +1198,19 @@ export function createMatch(env) {
 
   // -------------------------------------------------------------- pass moment
   // The player stands on the ball with a teammate on each side; the other mahalle's man
-  // marks one of them. The player picks a side on the ring; the engine says whether the
-  // pass found its man (he finishes first time) or was lost.
+  // marks one of them. The player picks a side as the gauge passes the white; the engine says
+  // whether the pass found its man (he finishes first time) or was lost.
   const P = { active: false };
   // (close together and well ahead of the ball: a phone held upright sees a narrow strip of the
   // pitch, and with the mates wide apart the camera had to stand so far back they were specks)
   const MATE_SPOTS = { left: V(1.5, 0, 2.0), right: V(-1.5, 0, 2.0) };   // screen left is +x (camera looks down +z)
   const PASS_Z = -3.4;
+  const PASS_MAX = 8;   // real seconds the ball can be held before their man reads the pass
   // from behind our player and over his head: he is at the bottom of the picture, the two
   // mates across the middle and the goal above them. As far back as both mates need to fit
   function passCam() {
     const half = Math.atan(Math.tan(THREE.MathUtils.degToRad(52 / 2)) * camera.aspect);
-    const d = clamp(2.25 / Math.tan(half), 8.4, 11);
+    const d = clamp(2.25 / Math.tan(half), 9.6, 11);   // (never so close that our own player, in front of the camera, is cut off at the waist: a 16:9 phone)
     return { pos: V(0.15, 2.5 + d * 0.085, MATE_SPOTS.left.z - d), look: V(0, 0.7, MATE_SPOTS.left.z - 1.2) };
   }
   function setupPass(m) {
@@ -1029,7 +1224,7 @@ export function createMatch(env) {
     hero.snap('idle', { from: Math.random() * 3 });
     S.keeperAt = [0, GOAL_Z - 0.35, B0.clone()]; keeper.reset(...S.keeperAt);
     // everything from the last pass moment goes: a leftover roll kept the next pass from ever leaving the boot
-    Object.assign(P, { active: true, t: 0, open: m.openSide, mates: {}, roll: null, kickIn: undefined, cutIn: undefined, kicked: false, cutKick: false, loose: null, chase: null, side: null, outcome: null, x: null, to: null });
+    Object.assign(P, { active: true, t: 0, wait: 0, raise: 0, open: m.openSide, mates: {}, roll: null, kickIn: undefined, cutIn: undefined, kicked: false, cutKick: false, loose: null, chase: null, side: null, outcome: null, x: null, to: null });
     // each mate stands so his right boot meets a ball rolled to his spot, facing the goal
     ['left', 'right'].forEach((side, i) => {
       const x = mates[i]; if (!x) return;
@@ -1048,41 +1243,70 @@ export function createMatch(env) {
     rival.snap('idle', { from: 1.1 }); rivalFeet.reset();
     P.marker = mk.clone(); markRing.position.set(mk.x, 0.02, mk.z); markRing.visible = true;
     const pc = passCam();
-    camPos.copy(pc.pos).add(V(0.4, 0.6, -1.2)); camLook.copy(pc.look);
+    camTo(pc.pos.clone().add(V(0.4, 0.6, -1.2)), pc.look); snapCam();
     camTo(pc.pos, pc.look, 2);
-    later(1.1, () => { sfx('whistle_start', 0.6); setPhase('pass'); P.t = 0; });
+    later(1.1, () => { sfx('whistle_start', 0.6); setPhase('pass'); IN.state = 'open'; P.t = 0; P.wait = 0; });
   }
-  /** Timing of the pass ring right now (0..1000), the value the screen sends to the engine. */
+  /** Timing of the pass gauge right now (0..1000), the value the screen sends to the engine. */
   const passTiming = () => Math.round(tri(P.t, PASS_PERIOD) * 1000);
-  function passTo(side, outcome) {
-    if (S.phase !== 'pass') return;
+  /** He steps into the pass, toward `to`: the kick clip's last stride from where he stands. */
+  function passStride(to) {
+    const B0 = shot.B0.clone(), dir = to.clone().sub(B0).setY(0).normalize(), yaw = Math.atan2(dir.x, dir.z);
+    const off = heroFoot.clone().applyAxisAngle(V(0, 1, 0), yaw); off.y = 0;
+    S.stride = Object.assign(lastStride(heroM.position.clone(), dir.clone().multiplyScalar(STRIDE_V), B0.clone().sub(off).setY(0)), { y0: heroM.rotation.y, y1: heroM.rotation.y + wrapAngle(yaw - heroM.rotation.y) });
+    hero.play('kick', { fade: 0.08, loop: false, from: KICK_FROM, speed: KICK_STEP, then: 'idle' }); heroFeet.stepNow(STRIDE_A, 0.08, 'Left');
+    S.kickT = 0; S.kickAt = STRIDE_T; S.passFrom = B0;
+  }
+  /** The pass is played: he steps into it at once and the screen is told (it answers with passTo()). `late`: held too long. */
+  function commitPass(side, late, silent) {
+    if (IN.state !== 'open' || S.phase !== 'pass' || !P.mates[side]) return false;
+    const timing = passTiming(), e = Math.abs(timing - 750);
+    P.side = side; P.x = P.mates[side];
     setPhase('passing');
-    const x = P.mates[side]; if (!x) return;
-    const open = side === P.open;
-    P.side = side; P.outcome = outcome; P.x = x;
+    passStride(P.x.spot);   // toward the man himself; where the ball really ends comes with the verdict
+    mateRings.forEach((r) => (r.visible = false)); markRing.visible = false; gauge.on = false; dropStroke(true);
+    if (side === P.open && !late && e <= 150) emit('grade', e <= 60 ? 'perfect' : 'timed');
+    commit({ kind: 'side', side, timing, ...(late && { late: true }) }, silent);
+    return true;
+  }
+  /** The engine's verdict on the pass: where the ball ends. */
+  function passTo(side, outcome) {
+    if (IN.state === 'open' && S.phase === 'pass') commitPass(side, false, true);   // called without an answer from here: the call is the answer
+    if (IN.state !== 'sent' || S.kind !== 'pass' || !P.x) return;
+    IN.state = 'told';
+    const x = P.x, open = P.side === P.open, B0 = shot.B0.clone();
+    P.outcome = outcome;
     // the ball's end point: the mate's boot, the marker's boot (cut out), or past the mate (overhit)
-    const B0 = shot.B0.clone();
     if (outcome === 'assist') P.to = x.spot.clone();
     else if (!open) { // onto the marker's boot: he faces the ball and clears it first time
       const foot = rivalFoot.clone().applyAxisAngle(V(0, 1, 0), rivalM.rotation.y); foot.y = 0;
       P.to = P.marker.clone().add(foot).setY(BALL_R);
     }
     else { P.to = x.spot.clone().add(V(Math.sign(x.spot.x) * 2.6, 0, 4.2)).setY(BALL_R); P.chase = { x, t: 0 }; }   // too long: ahead of him toward the corner, and he goes after it
-    const dir = P.to.clone().sub(B0).setY(0).normalize(), yaw = Math.atan2(dir.x, dir.z);
-    const off = heroFoot.clone().applyAxisAngle(V(0, 1, 0), yaw); off.y = 0;
-    const R = B0.clone().sub(off).setY(0);
-    S.stride = Object.assign(lastStride(heroM.position.clone(), dir.clone().multiplyScalar(STRIDE_V), R), { y0: heroM.rotation.y, y1: heroM.rotation.y + wrapAngle(yaw - heroM.rotation.y) });
-    hero.play('kick', { fade: 0.08, loop: false, from: KICK_FROM, speed: KICK_STEP, then: 'idle' }); heroFeet.stepNow(STRIDE_A, 0.08, 'Left');
-    S.kickT = 0; S.kickAt = STRIDE_T; S.passFrom = B0;
-    mateRings.forEach((r) => (r.visible = false)); markRing.visible = false;
-    if (P.chase) camTo(B0.clone().add(V(-Math.sign(x.spot.x) * 1.2, 3.4, -4.6)), x.spot.clone().setY(0.6), 2.2);
-    else camTo(B0.clone().add(V(-dir.x * 3 + 0.6, 2.4, -dir.z * 3 - 1.5)), P.to.clone().lerp(B0, 0.35).setY(0.6), 2.4);
+    // he is already stepping into it: the rest of the step turns to where the ball goes
+    const dir = P.to.clone().sub(B0).setY(0).normalize();
+    if (S.stride && S.kickT < S.stride.tA) S.stride.y1 = S.stride.y0 + wrapAngle(Math.atan2(dir.x, dir.z) - S.stride.y0);
+    // The camera goes with the ball, to behind the man it is played to and outside him: our own
+    // player leaves the picture by its edge, and the finish (or the clearance) is seen from
+    // there. (From behind our player his back was half the picture once the lens closed in.)
+    const sd = Math.sign(x.spot.x);
+    if (P.chase) camTo(B0.clone().add(V(-sd * 1.2, 3.4, -4.6)), x.spot.clone().setY(0.6), 2.2);
+    else camTo(V(x.spot.x + sd * 0.7, 3.2, x.spot.z - 5.6), V(x.spot.x * 0.6, 0.8, x.spot.z + 2.5), 2.2);
   }
-  function updatePass(dt) {
+  /** True while his boot is at the ball and the screen has not said where the pass ends. */
+  const passHeld = () => S.phase === 'passing' && IN.state === 'sent' && S.kickT >= S.kickAt - 0.04;
+  function updatePass(dt, rdt) {
     if (!P.active) return;
     P.t += dt;
+    if (S.phase === 'pass' && IN.state === 'open') {
+      if (!S.swipe) emit('ring', tri(P.t, PASS_PERIOD));
+      // held too long: their man reads it (the moment used to wait for ever)
+      P.wait += rdt; gauge.warn = P.wait > PASS_MAX - 2.5;
+      if (P.wait >= PASS_MAX) commitPass(P.open === 'left' ? 'right' : 'left', true);
+    }
     if (S.phase === 'passing' && S.stride) {
-      S.kickT += dt; strideMove(heroM, hero, S.stride, S.kickT);
+      S.kickT = IN.state === 'told' ? S.kickT + dt : Math.min(S.kickT + dt, S.kickAt - 0.02);   // the strike waits for the verdict
+      strideMove(heroM, hero, S.stride, S.kickT);
       if (S.kickT >= S.kickAt && !P.roll) {
         sfx('kick', 0.8); buzz(12);
         const dist = S.passFrom.distanceTo(P.to);
@@ -1109,7 +1333,8 @@ export function createMatch(env) {
       if (r.u >= 1) { r.end = true; passArrived(); }
     }
     if (P.loose) looseBall(P.loose, dt, 1.2);   // a cleared or overhit ball rolls on and stops
-    if (P.loose || P.chase) camTarget.look.lerp(tmp.copy(ballHolder.position).setY(0.5), 1 - Math.exp(-2.5 * dt));
+    // an overhit ball is followed to where it runs out; a cleared one leaves the picture (the camera that went after it ended up looking at the turf)
+    if (P.chase && P.roll) camTarget.look.lerp(tmp.copy(ballHolder.position).setY(0.5), 1 - Math.exp(-2.5 * dt));
     // the mate an overhit pass was meant for sets off after it once it is on its way (a man
     // who stood and watched the ball roll past looked like a frozen screen)
     const c = P.chase;
@@ -1126,30 +1351,40 @@ export function createMatch(env) {
       }
     }
   }
+  // the open man asks for the ball: an arm up while the player decides (a pose layer, after the mixer)
+  function poseMates(rdt) {
+    if (!P.active) return;
+    const want = (S.phase === 'pass' || (S.phase === 'pass-intro' && P.t > 0.45)) ? 1 : 0;
+    P.raise += (want - P.raise) * Math.min(1, rdt * (want ? 5 : 9));
+    if (P.raise < 0.01) return;
+    const x = P.mates[P.open]; if (!x) return;
+    const s = P.open === 'left' ? 'Left' : 'Right', sg = P.open === 'left' ? 1 : -1;   // the arm away from the other two
+    const up = bone(x.m, s + 'Arm'), fore = bone(x.m, s + 'ForeArm'), hand = bone(x.m, s + 'Hand'); if (!up || !fore || !hand) return;
+    const side = tmp.set(1, 0, 0).applyQuaternion(x.m.quaternion), w = P.raise * (0.92 + 0.08 * Math.sin(simTime * 7));
+    aimBone(up, fore, tmp2.set(0, 1, 0).addScaledVector(side, sg * 0.5), w);
+    aimBone(fore, hand, tmp2.set(0, 1, 0).addScaledVector(side, sg * 0.15), w);
+  }
   function passArrived() {
-    const x = P.x;
     if (P.outcome === 'assist') {
       // first-time finish into the corner away from the keeper; the keeper is beaten
       const from = ballHolder.position.clone(), corner = from.x > 0 ? -1 : 1;
       launch({ from, target: V2(corner * (GW / 2 - 0.55), 0.5 + Math.random() * 0.7), power: 0.82, q: 'good', outcome: 'goal', by: 'mate' });
       keeper.hop();
-      startFlight();
-      camTo(from.clone().add(V(-corner * 1.2, 1.6, -3.4)), V(from.x * 0.3, 0.9, GOAL_Z), 2.6);
+      startFlight(); fovTarget = 46;
       return;
     }
     setPhase('resolved');
-    on.result({ kind: 'lost', by: 'us', marked: P.side !== P.open });
+    emit('result', { kind: 'lost', by: 'us', marked: P.side !== P.open });
     if (P.side !== P.open) { // the marker cuts it out and clears it back up the pitch
       sfx('kick', 0.6); sfx('crowd_cheer', 0.5); fansCheer('them', 0.5);
       const yaw = rivalM.rotation.y + (Math.random() - 0.5) * 0.3;   // the way he faces: back up the pitch
       P.loose = V(Math.sin(yaw) * 7.5, 2.6, Math.cos(yaw) * 7.5);
-      // from outside the mate, looking in (a camera between him and the ball stood on our own player)
-      camTo(x.m.position.clone().add(V(Math.sign(x.m.position.x) * 2.4, 2.2, -4.4)), x.m.position.clone().setY(0.7), 2);
+      // (seen from where the camera went with the pass: behind the two of them, from the outside)
     } else { // overhit: past the mate toward the corner
       sfx('crowd_groan', 0.6);
       P.loose = P.to.clone().sub(S.passFrom).setY(0).normalize().multiplyScalar(3.2);
     }
-    later(1.9, done);
+    later(P.side !== P.open ? 1.1 : 1.5, done);
   }
 
   // -------------------------------------------------------------- defense moment
@@ -1157,55 +1392,97 @@ export function createMatch(env) {
   // the camera looks over our defender's head: from shoulder height his back hid the forward
   // and the shoulder the player has to read
   const DEF_CAM_H = 3.3, DEF_CAM_BACK = 4.7, READ_SLOW = 0.6;
+  // SLIDE_SPEED: the slide clip's speed when it is timed right; BALL_LEAD: how far ahead of
+  // the forward the ball is, on average; DEF_CUE: the gauge value at which he drops his
+  // shoulder (before it there is nothing to read, and a stroke is not an answer); DEF_SKIP:
+  // metres at which a forward nobody slid at is past.
+  const SLIDE_SPEED = 1.15, BALL_LEAD = 0.9, DEF_CUE = 0.4, DEF_SKIP = 1.7, SLIDE_REACH = [0.6, 1.5];
   function setupDefense(m) {
     setPhase('defend-intro');
     const s = m.attackSide === 'left' ? -1 : 1;   // engine attackSide: the forward goes (and drops his shoulder) this way; +1 = screen right (+x)
     const speed = (S.drill && S.drill.speed) || RUN_SPEED;   // omuz oku: he comes faster at a higher tier
-    Object.assign(D, { active: true, t: 0, s, lane: (Math.random() - 0.5) * 0.8, speed, z: DEF_Z - ATT_START - 0.9 * speed, x: 0, dip: 0, cut: 0, cutDir: s, tapped: false, side: 0, timing: 0, result: null, after: null, skip: m.skip, phase: 'approach', slideT: -1, past: false, shotQueued: false, touchPhase: 0, contact: false, hurdle: false, yaw: 0, hurdleT: -1, cutT: 0, brake: undefined, free: false, bvel: null, kick: null, shooting: false, slide: null, shot: null, vel: null, ballV: null });
+    // he starts on the pitch (he used to come out of the far goal's net)
+    const z0 = Math.max(DEF_Z - ATT_START - 0.9 * speed, GOAL2_Z + 0.9);
+    Object.assign(D, { active: true, t: 0, s, lane: (Math.random() - 0.5) * 0.8, speed, z: z0, x: 0, dip: 0, cut: 0, cutDir: s, tapped: false, side: 0, timing: 0, result: null, after: null, skip: m.skip, slideT: -1, past: false, shotQueued: false, touchPhase: 0, contact: false, hurdle: false, yaw: 0, hurdleT: -1, cutT: 0, brake: undefined, free: false, bvel: null, kick: null, shooting: false, slide: null, shot: null, vel: null, ballV: null,
+      // the distance at which a slide begun now meets the ball a comfortable metre in front of him: the middle of the gauge's white
+      sweet: BALL_LEAD + 1.0 + speed * (SLIDE_CONTACT / SLIDE_SPEED), touch: null, reactAt: 0.12, stood: false, behind: false });
     D.x = D.lane;
     heroM.position.set(0, 0, DEF_Z); heroM.rotation.set(0, Math.PI, 0); hero.snap('jockey', { from: 0 });
     useRival(S.defenses++);
     rivalM.visible = true; rivalM.position.set(D.x, 0, D.z); rivalM.rotation.set(0, 0, 0); rival.snap('run', { speed: RIVAL_RUN, from: rivalRun.touchT });
     ballHolder.position.set(D.x + 0.1, BALL_R, D.z + 0.6);
     keeper.reset(0, GOAL_Z - 0.35, V(0, 0, 0));
-    camPos.set(0.4, 3.6, DEF_Z + 6.2); camLook.set(0, 1, DEF_Z - 6);
+    camTo(V(0.4, 3.6, DEF_Z + 6.2), V(0, 1, DEF_Z - 6)); snapCam();
     camTo(V(0.35, DEF_CAM_H, DEF_Z + DEF_CAM_BACK), V(0, 0.8, DEF_Z - 5), 2.2);
-    later(0.9, () => { sfx('whistle_start', 0.6); setPhase('defend'); });
+    later(0.9, () => { sfx('whistle_start', 0.6); setPhase('defend'); IN.state = 'open'; });
   }
-  const defTiming = (d) => clamp(750 * (ATT_START - d) / (ATT_START - 2.4), 0, 1000);
+  /** The defense gauge (0..1000) with the forward d metres away: 750 where a slide begun now meets the ball. */
+  const defTiming = (d) => clamp((750 * (ATT_START - d)) / (ATT_START - D.sweet), 0, 1000);
 
-  /** The player's slide: side +1 right, −1 left, at the timing the screen sent, with the engine's outcome. */
-  function tackle(side, timing, outcome, auto = false) {
-    if (S.phase !== 'defend' || D.tapped) return;
-    D.tapped = true; D.side = side; D.timing = timing; D.after = outcome;
-    setPhase('tackle');
-    const read = side === D.s, timed = Math.abs(D.timing - 750) <= 150;
-    D.result = outcome === 'stopped' ? 'stopped' : 'beaten';
-    if (!auto) on.grade(timed ? (Math.abs(D.timing - 750) <= 60 ? 'perfect' : 'timed') : D.timing < 600 ? 'early' : 'late');
-    // the slide: aim it at where the ball will be when the foot gets there
-    const speed = 1.15, tc = SLIDE_CONTACT / speed;
-    const ahead = D.z + 0.6 + D.speed * tc;
-    const sideX = (read ? D.lane + side * 0.75 : D.lane + side * 1.0);
-    const I = V(D.result === 'stopped' ? sideX : sideX + side * 0.25, 0, Math.min(ahead, heroM.position.z - 0.6));
+  /** The slide is on: he goes at once and the screen is told (it answers with tackle()). False before the forward has shown a side. */
+  function commitSlide(side) {
+    if (IN.state !== 'open' || S.phase !== 'defend') return false;
+    const timing = Math.round(defTiming(heroM.position.z - D.z));
+    if (timing < DEF_CUE * 1000) { gauge.shake = 0.35; return false; }   // too soon to be an answer (it used to burn the moment)
+    beginSlide(side === 'right' ? 1 : -1, timing);
+    gradeSlide(side === 'right' ? 1 : -1, timing);
+    commit({ kind: 'side', side, timing });
+    return true;
+  }
+  // (a slide the wrong way is told so at once: it used to be praised for its timing, and then beaten)
+  const gradeSlide = (side, timing) => { const e = Math.abs(timing - 750); emit('grade', side !== D.s ? 'wrong' : e <= 60 ? 'perfect' : e <= 150 ? 'timed' : timing < 750 ? 'early' : 'late'); };
+  /** He goes to ground toward `side` (+1 right, −1 left): far enough, and for long enough, to meet the ball where the forward is bringing it. */
+  function beginSlide(side, timing) {
+    D.tapped = true; D.side = side; D.timing = timing;
+    setPhase('tackle'); gauge.on = false; dropStroke(true);
+    const d = heroM.position.z - D.z, read = side === D.s;
+    let tc = SLIDE_CONTACT / SLIDE_SPEED, reach = d - BALL_LEAD - D.speed * tc;
+    if (reach > SLIDE_REACH[1]) { tc = clamp((d - BALL_LEAD - SLIDE_REACH[1]) / D.speed, tc, 0.62); reach = SLIDE_REACH[1]; }   // early: a longer slide
+    else if (reach < SLIDE_REACH[0]) { tc = SLIDE_CONTACT / 1.5; reach = SLIDE_REACH[0]; }                                       // late: a short stab
+    const I = V(D.lane + side * (read ? 0.75 : 1.0), 0, heroM.position.z - reach);
     const yaw = Math.atan2(I.x - heroM.position.x, I.z - heroM.position.z);
     const foot = (side > 0 ? heroSlideFoot.R : heroSlideFoot.L).clone().applyAxisAngle(V(0, 1, 0), yaw); foot.y = 0;
-    D.slide = { from: heroM.position.clone(), to: I.clone().sub(foot), yaw0: heroM.rotation.y, yaw: heroM.rotation.y + wrapAngle(yaw - heroM.rotation.y), tc, t: 0, I };
+    D.slide = { from: heroM.position.clone(), to: I.clone().sub(foot), yaw0: heroM.rotation.y, yaw: heroM.rotation.y + wrapAngle(yaw - heroM.rotation.y), tc, I, pin: null, wide: 0, wideW: 0 };
     D.slideT = 0;
-    hero.play(side > 0 ? 'slideR' : 'slideL', { fade: 0.1, loop: false, speed, then: 'idle' });
-    if (D.result === 'stopped') { D.stopAt = I.clone(); }
-    // the forward reacts: cut away (beaten) or carry on into the tackle
-    later(D.result === 'stopped' ? 99 : 0.12, () => { if (D.result === 'beaten') { D.cut = 1; D.cutDir = read ? side : D.s; } });
+    hero.play(side > 0 ? 'slideR' : 'slideL', { fade: 0.1, loop: false, speed: SLIDE_CONTACT / tc, then: 'idle' });
     slowTimer = reduced ? 0 : 0.5;
-    if (S.drill && D.result === 'beaten') later(1.5, done);   // a drill ends here: he does not go on to shoot
   }
+  /** The engine's verdict on the slide: side +1 right, −1 left, the timing, the outcome. */
+  function tackle(side, timing, outcome) {
+    // called without an answer from here (a caller that read the ring itself): the call is the answer
+    if (IN.state === 'open' && S.phase === 'defend') { beginSlide(side, timing); gradeSlide(side, timing); commit({ kind: 'side', side: side > 0 ? 'right' : 'left', timing }, true); }
+    if (IN.state !== 'sent' || S.kind !== 'defense' || !D.slide) return;
+    IN.state = 'told';
+    slideVerdict(outcome);
+  }
+  function slideVerdict(outcome) {
+    const sl = D.slide;
+    D.after = outcome; D.result = outcome === 'stopped' ? 'stopped' : 'beaten';
+    if (D.result === 'stopped') {
+      // the ball runs from the forward's feet onto the boot that is coming for it: a heavy touch
+      // when the slide came early, a block at his toes when it came late (it used to be pulled
+      // onto the boot from wherever it was)
+      const T = Math.max(0.05, sl.tc - D.slideT), p0 = ballHolder.position.clone(), p1 = V(sl.I.x, BALL_R, sl.I.z);
+      const m0 = (D.ballV || V(0, 0, D.speed)).clone().setY(0).multiplyScalar(T), far = p0.distanceTo(p1);
+      if (m0.length() > far * 2.5) m0.setLength(far * 2.5);   // never past the boot and back
+      D.free = true; D.touch = { t: 0, T, p0, m0, p1 };
+    } else {
+      sl.wide = 1;                              // the boot goes just wide of the ball
+      D.reactAt = Math.max(D.slideT, 0.12);     // and the forward cuts away from it
+      if (S.drill) later(1.5, done);            // a drill ends here: he does not go on to shoot
+    }
+  }
+  /** True while his boot is where the ball should be and the screen has not said whether he won it. */
+  const slideHeld = () => S.phase === 'tackle' && IN.state === 'sent' && D.slide && D.slideT >= D.slide.tc - 0.04;
 
   function updateDefense(dt) {
     if (!D.active) return;
     D.t += dt;
     const hz = heroM.position.z;
-    const d = hz - D.z;
+    const d = hz - D.z, g = defTiming(d) / 1000;
     // forward: run, dip the shoulder, cut
     let vx = 0, vz = D.speed;
+    if (D.result === 'beaten' && !D.cut && !D.past && D.slide && D.slideT >= D.reactAt) { D.cut = 1; D.cutDir = D.s; }
     if (D.cut) { vx = D.cutDir * 3.6 * (1 - smooth(0.3, 0.9, D.cutT || 0)); D.cutT = (D.cutT || 0) + dt; }
     if (D.result === 'stopped' && D.contact) { D.brake = Math.max(0, (D.brake ?? D.speed) - dt * 11); vz = D.brake; }
     if (D.past) { const tgt = V(D.cutDir * 1.3, 0, GOAL_Z - 8.3); vx = clamp((tgt.x - D.x) * 2.2, -3, 3); }
@@ -1220,15 +1497,18 @@ export function createMatch(env) {
       if (!flight.active) { const was = ballHolder.position.clone(); hermite(ballHolder.position, k.b0, k.bm0, k.b1, k.bm1, Math.min(1, k.t / k.T)); ball.rotation.x += ballHolder.position.distanceTo(was) / BALL_R; }
       vx = 0; vz = 0;
     } else {
-      if (S.phase === 'defend' || S.phase === 'defend-intro' || D.result) { D.x += vx * dt; D.z += vz * dt; D.vel = V(vx, 0, vz); }
-      separate();
+      if (S.phase === 'defend' || S.phase === 'defend-intro' || D.tapped) { D.x += vx * dt; D.z += vz * dt; D.vel = V(vx, 0, vz); }
+      separate(dt);
       D.yaw += (Math.atan2(vx, vz) * 0.6 - D.yaw) * (1 - Math.exp(-9 * dt));   // turns into a cut, never snaps
       rivalM.position.set(D.x, 0, D.z); rivalM.rotation.y = D.yaw;
     }
-    // legs turn over at the speed he actually covers ground
-    if (rival.cur === rival.A.run) rival.A.run.timeScale = clamp(Math.hypot(vx, vz) / rivalRun.ground, 0.4, 2.2);
+    // legs turn over at the speed he actually covers ground; a man who has stopped stands
+    if (rival.cur === rival.A.run) {
+      rival.A.run.timeScale = clamp(Math.hypot(vx, vz) / rivalRun.ground, 0.4, 2.2);
+      if (D.result === 'stopped' && D.contact && vz < 0.6 && !D.stood) { D.stood = true; rival.play('idle', { fade: 0.25 }); }
+    }
     // shoulder drop toward the side he will go
-    if (d < 5.6 && !D.cut) D.dip = Math.min(1, D.dip + dt / 0.32);
+    if (g >= DEF_CUE && !D.cut) D.dip = Math.min(1, D.dip + dt / 0.32);
     else if (D.cut) D.dip = Math.max(0, D.dip - dt / 0.4);
     // ball: touches ahead of the forward until someone takes it
     if (!D.free) {
@@ -1240,68 +1520,92 @@ export function createMatch(env) {
       const lead = rivalRun.toe.z + BALL_R * 0.9 + 0.62 * Math.sin(Math.PI * u);
       const prev = ballHolder.position.clone();
       const off = V(rivalRun.toe.x * 0.85, 0, lead).applyAxisAngle(V(0, 1, 0), rivalM.rotation.y);
-      ballHolder.position.set(D.x + off.x, BALL_R, D.z + off.z);
+      // (as he hurdles a slide that came the right way he lifts the ball over it: on the turf it rolled through the boot that the engine says missed it)
+      const hopT = (HURDLE_LAND - HURDLE_OFF) / 1.5, hop = D.result === 'beaten' && D.hurdleT >= 0 && D.hurdleT < hopT ? 0.55 * Math.sin((Math.PI * D.hurdleT) / hopT) : 0;
+      ballHolder.position.set(D.x + off.x, BALL_R + hop, D.z + off.z);
       const moved = ballHolder.position.distanceTo(prev);
-      if (moved < 0.5) { ball.rotation.x += moved / BALL_R; D.ballV = ballHolder.position.clone().sub(prev).divideScalar(Math.max(dt, 1e-4)); }
+      if (moved < 0.5 && dt > 1e-5) { ball.rotation.x += moved / BALL_R; D.ballV = ballHolder.position.clone().sub(prev).divideScalar(dt); }
     }
-    // defender: jockey back a little until the tackle
     if (!D.tapped) {
+      // defender: jockey back a little until the tackle
       if (S.phase === 'defend') { heroM.position.z = Math.min(DEF_Z + 1.2, hz + dt * 0.7); heroM.position.x = lerp(heroM.position.x, D.x * 0.5, dt * 2); }
-      if (S.phase === 'defend') on.ring(defTiming(heroM.position.z - D.z) / 1000);
-      if (d < 1.7 && S.phase === 'defend' && D.skip === 'stopped') { // never tackled, and the engine says our man wins it anyway: he goes in on his own (the forward used to run past and miss while the commentary said the ball was won)
-        on.skipped(); tackle(D.s, 750, 'stopped', true);
-      } else if (d < 1.7 && S.phase === 'defend') { // never tackled: he goes past
-        D.tapped = true; D.result = 'beaten'; D.after = D.skip === 'conceded' ? 'conceded' : 'survived'; D.cut = 1; D.cutDir = D.s; D.side = 0; D.timing = 1000;
-        setPhase('tackle'); on.skipped();
-        hero.play('idle', { fade: 0.3 });
-        if (S.drill) later(1.2, done);
+      if (S.phase === 'defend' && IN.state === 'open') {
+        if (!S.swipe) emit('ring', g);
+        if (D.skip === 'stopped' && g >= 0.84) { // never answered, and the engine says our man wins it anyway: he goes in on his own, in time to make it look like one
+          IN.state = 'idle'; emit('skipped'); beginSlide(D.s, 750); slideVerdict('stopped');
+        } else if (d < DEF_SKIP) { // never answered: he goes past
+          IN.state = 'idle'; dropStroke(true); gauge.on = false;
+          D.tapped = true; D.result = 'beaten'; D.after = D.skip === 'conceded' ? 'conceded' : 'survived'; D.cut = 1; D.cutDir = D.s; D.side = 0; D.timing = 1000;
+          setPhase('tackle'); emit('skipped');
+          hero.play('idle', { fade: 0.3 });
+          if (S.drill) later(1.2, done);
+        }
       }
-    } else if (D.slide && D.slideT >= 0) {
-      D.slideT += dt; const sl = D.slide; const u = smooth(0, sl.tc * 0.8, D.slideT);
-      heroM.position.lerpVectors(sl.from, sl.to, u); heroM.rotation.y = lerp(sl.yaw0, sl.yaw, smooth(0, 0.15, D.slideT));
-      // the slide clip carries him forward on its own hips and the idle stands on the model's
-      // origin: as one fades into the other the model moves up under him, so he gets up where
-      // he came to rest and does not drift back to where the slide began
-      if (hero.cur === hero.A.idle && !sl.rest) {
+    } else if (D.slide) {
+      const sl = D.slide;
+      // while the screen has not said how it ends, the slide stops just short of the ball
+      D.slideT = IN.state === 'sent' ? Math.min(D.slideT + dt, sl.tc - 0.02) : D.slideT + dt;
+      sl.wideW += (sl.wide - sl.wideW) * Math.min(1, dt * 12);
+      if (hero.cur === hero.A.idle || sl.pin) {
+        // The slide clip carries him forward on its own hips and the idle stands on the model's
+        // origin: as one fades into the other the model is moved so that his hips stay where
+        // he came to rest. (Moved by the fade's weight, he flashed three metres up the pitch
+        // for a frame: the weight of a clip that has just been started reads 1 until the
+        // mixer next runs.)
         heroM.updateMatrixWorld(true);
-        const home = heroHipsHome.clone().applyAxisAngle(V(0, 1, 0), heroM.rotation.y);
-        sl.rest = bone(heroM, 'Hips').getWorldPosition(V()).sub(heroM.position).sub(home).setY(0);
+        const h = bone(heroM, 'Hips').getWorldPosition(tmp3);
+        if (!sl.pin) sl.pin = V(h.x, 0, h.z);
+        heroM.position.x += sl.pin.x - h.x; heroM.position.z += sl.pin.z - h.z;
+      } else {
+        const u = smooth(0, sl.tc * 0.8, D.slideT);
+        heroM.position.lerpVectors(sl.from, sl.to, u); heroM.position.x += D.side * 0.25 * sl.wideW * u;
+        heroM.rotation.y = lerp(sl.yaw0, sl.yaw, smooth(0, 0.15, D.slideT));
       }
-      if (sl.rest) heroM.position.addScaledVector(sl.rest, hero.A.idle.getEffectiveWeight());
-      if (D.result === 'stopped' && !D.contact) { // steer the ball onto the boot
-        const k = smooth(0, sl.tc, D.slideT); D.free = true;
-        ballHolder.position.lerp(V(sl.I.x, BALL_R, sl.I.z), Math.min(1, k * 0.35 + dt * 6));
-        if (D.slideT >= sl.tc) {
+      if (D.touch && !D.contact) { // the ball on its way to the boot
+        const k = D.touch; k.t += dt;
+        const was = ballHolder.position.clone();
+        hermite(ballHolder.position, k.p0, k.m0, k.p1, tmp2.set(0, 0, 0), Math.min(1, k.t / k.T)); ballHolder.position.y = BALL_R;
+        ball.rotation.x += ballHolder.position.distanceTo(was) / BALL_R;
+        if (k.t >= k.T && D.slideT >= sl.tc) {
           D.contact = true; sfx('kick', 0.7); buzz([20, 30]); shake = reduced ? 0 : 0.1;
-          D.bvel = V(D.side * 3.5 + (Math.random() - 0.5), 1.6, 2.6);
-          rival.play('hurdle', { fade: 0.12, loop: false, speed: 1.4, from: HURDLE_OFF, then: 'idle' });
+          D.bvel = V(D.side * 1.8 + (Math.random() - 0.5) * 0.6, 1.4, 1.5);   // it comes off his boot and stays by him: he has won it
           defenseStopped();
         }
       }
     }
     if (D.free && D.bvel) looseBall(D.bvel, dt, 2.5);   // loose ball after a tackle
-    // beaten: hurdle the slide if it came his way, then run at goal and shoot
-    if (D.result === 'beaten' && !D.past && D.z > hz + 0.8) { D.past = true; D.cut = 0; }
+    // the forward and the slide: he hurdles it when he gets there (beaten: and runs on; stopped: and pulls up)
+    const gap = heroBody().z - D.z;   // from the forward to where our man lies
+    if (D.result === 'stopped' && D.contact && !D.hurdle && gap < 1.5 && gap > -0.3 && vz > 1.5) { D.hurdle = true; D.hurdleT = 0; D.stood = true; rival.play('hurdle', { fade: 0.12, loop: false, speed: 1.4, from: HURDLE_OFF, then: 'idle' }); }
+    if (D.result === 'beaten' && !D.past && D.z > heroBody().z + 0.3) { D.past = true; D.cut = 0; }
     if (D.result === 'beaten' && D.side === D.s && !D.hurdle && d < 1.2) { D.hurdle = true; D.hurdleT = 0; rival.play('hurdle', { fade: 0.1, loop: false, speed: 1.5, from: HURDLE_OFF }); later((HURDLE_LAND - HURDLE_OFF) / 1.5, () => rival.play('run', { fade: 0.15, speed: RIVAL_RUN, from: (rivalRun.touchT + D.touchPhase * 2 * rivalRun.dur) % rivalRun.dur }), true); }
     if (D.past && !D.shotQueued && !S.drill && D.z > GOAL_Z - 8.6) { D.shotQueued = true; rivalShot(); }
     // cue ring over the dropping shoulder
     const sh = bone(rivalM, D.s > 0 ? 'LeftArm' : 'RightArm');
-    if (sh) { sh.getWorldPosition(cue.position); cue.position.x += D.s * 0.12; cue.scale.setScalar(0.62 + 0.08 * Math.sin(D.t * 12)); cue.material.opacity = D.tapped ? 0 : D.dip * 0.95; }
+    // (swipe controls: the gauge itself goes to that side, with an arrow in it)
+    if (sh) { sh.getWorldPosition(cue.position); cue.position.x += D.s * 0.12; cue.scale.setScalar(0.62 + 0.08 * Math.sin(D.t * 12)); cue.material.opacity = D.tapped || S.swipe ? 0 : D.dip * 0.95; }
     // camera: in front of the defender, looking back up the pitch at the forward. Beaten: it
     // backs away toward our goal ahead of him, so he keeps running at the lens with the
-    // defender left behind him (the old cut to a camera behind the forward stood right behind
-    // our own player, whose back filled the screen); rivalShot() cuts behind him for the strike
-    if (D.contact) { const h = heroBody(), mx = (h.x + D.x) / 2, mz = (h.z + D.z) / 2, d = fitDist(Math.abs(h.x - D.x) / 2 + 1.1, 4.8, 9); camTo(V(mx + D.side * 0.6, 1.3 + d * 0.22, mz + d), V(mx, 0.75, mz), 2.2); }   // both of them, from the front, however narrow the screen
+    // defender left behind him; rivalShot() cuts behind him for the strike
+    if (D.contact) { const h = heroBody(), mx = (h.x + D.x) / 2, mz = (h.z + D.z) / 2, dd = fitDist(Math.abs(h.x - D.x) / 2 + 1.1, 4.8, 9); camTo(V(mx + D.side * 0.6, 1.3 + dd * 0.22, mz + dd), V(mx, 0.75, mz), 2.2); }   // both of them, from the front, however narrow the screen
     else if (D.shooting) { /* set by rivalShot */ }
-    else if (D.past) camTo(V(D.x + D.cutDir * 0.5, 1.6, D.z + 4.4), V(D.x, 0.95, D.z), 3.2);
-    else { const cz = Math.max(heroM.position.z, DEF_Z) + DEF_CAM_BACK, follow = D.result === 'beaten' ? 0.85 : 0.5; camTo(V(0.35 + D.x * 0.2, DEF_CAM_H, cz), V(D.x * follow, 0.8, Math.min(D.z + 1.5, heroM.position.z - 1.2)), D.tapped ? 3 : 2.2); }
+    else if (D.past) { // through on goal: from behind and above him, as our own shots are seen, and the strike follows from there
+      const c = behindCam(tmp.set(D.x, 0, D.z + 1.2)); camTo(c.pos, c.look, 3.2);
+      if (!D.behind) { D.behind = true; snapCam(); }   // a hard cut like TV (swinging round 180° pointed the camera at the grass)
+    }
+    else { const cz = Math.max(heroM.position.z, DEF_Z) + DEF_CAM_BACK, beaten = D.result === 'beaten'; camTo(V(0.35 + D.x * (beaten ? 0.55 : 0.2), DEF_CAM_H, cz), V(D.x * (beaten ? 0.95 : 0.5), 0.8, Math.min(D.z + 1.5, heroM.position.z - 1.2)), beaten ? 4.5 : D.tapped ? 3 : 2.2); }
+  }
+  /** From behind and well above a man going at the goal from `at`: him below the middle of the picture, the goal across the top. */
+  function behindCam(at) {
+    const dir = tmp2.set(-at.x * 0.9, 0, GOAL_Z - at.z).normalize();
+    return { pos: V(at.x - dir.x * 7.2, 3.8, at.z - dir.z * 7.2), look: V(at.x, 0, at.z).lerp(V(0, 0, GOAL_Z), 0.62).setY(0.3) };
   }
   // the defender's body on the ground plane (follows the slide), and the push that keeps the
   // forward outside it; legs are skipped while he hurdles them
   function heroBody() { const h = bone(heroM, 'Hips').getWorldPosition(tmp3); return { x: h.x, z: h.z }; }
   const BODY = [['Hips', 0.68], ['Spine02', 0.66], ['Head', 0.55]], LEGS = [['LeftLeg', 0.5], ['RightLeg', 0.5], ['LeftFoot', 0.46], ['RightFoot', 0.46]];
-  function separate() {
-    const air = D.hurdleT >= 0 && D.hurdleT < 0.5;
+  function separate(dt) {
+    const air = D.hurdleT >= 0 && D.hurdleT < 0.5, x0 = D.x;
     for (const [n, r] of air ? BODY : BODY.concat(LEGS)) {
       const p = bone(heroM, n).getWorldPosition(tmp3);
       const dx = D.x - p.x, dz = D.z - p.z;
@@ -1310,6 +1614,7 @@ export function createMatch(env) {
       const sx = Math.sign(dx) || D.cutDir || 1;
       D.x = p.x + sx * Math.sqrt(Math.max(0, r * r - dz * dz));
     }
+    D.x = x0 + clamp(D.x - x0, -6 * dt, 6 * dt);   // he is moved out of the way at a run, never thrown there in a frame
   }
   // pose layer for the forward: shoulder drop (after the mixer)
   function poseRival() {
@@ -1331,10 +1636,10 @@ export function createMatch(env) {
   }
   function defenseStopped() {
     setPhase('resolved');
-    on.result({ kind: 'stopped', by: 'us' });
+    emit('result', { kind: 'stopped', by: 'us' });
     if (S.drill) { later(1.1, done); return; }
     sfx('crowd_cheer', 0.7); fansCheer('us', 0.8);
-    later(2.1, done);
+    later(1.5, done);
   }
   function rivalShot() {
     // set the forward behind the ball and strike
@@ -1342,6 +1647,7 @@ export function createMatch(env) {
     const s = D.cutDir;
     // last stride straight on from his run; the ball rolls on, slowing, onto the striking boot
     const T = STRIDE_T, p0 = rivalM.position.clone(), v0 = (D.vel || V(0, 0, RUN_SPEED)).clone();
+    if (v0.length() < 0.5) v0.set(0, 0, RUN_SPEED);
     const p1 = p0.clone().addScaledVector(v0.clone().normalize(), strideLen(v0.length()));
     const toGoal = (at) => V(-at.x * 0.9, 0, GOAL_Z - at.z).normalize();
     const g0 = toGoal(p1), off = rivalFoot.clone().applyAxisAngle(V(0, 1, 0), Math.atan2(g0.x, g0.z)); off.y = 0;
@@ -1360,11 +1666,10 @@ export function createMatch(env) {
     else { target = V2(-s * (GW / 2 + 0.5 + Math.random() * 0.6), ty + 0.3); outcome = 'miss'; }
     launch({ from, target, power: 0.75, q: 'good', outcome, by: 'them' });
     D.kick = { t: 0, at: T };
-    // behind him for the strike: a hard cut like TV (swinging round 180° pointed the camera at the grass)
-    camTo(from.clone().addScaledVector(dir, -3.4).add(V(-s * 0.5, 1.6, 0)), V(from.x * 0.3, 0.9, GOAL_Z), 2.4);
-    camPos.copy(camTarget.pos); camLook.copy(camTarget.look);
+    // from behind and above him, where the camera already is
+    const c = behindCam(from); camTo(c.pos, c.look, 2.4);
+    if (!D.behind) { D.behind = true; snapCam(); }
   }
-
 
   // -------------------------------------------------------------- prop drills (training pitch): duvar pası, ışık avı, dur kalk
   // The drill component keeps the rules and the clock (packages/economy: ms since the round
@@ -1429,7 +1734,8 @@ export function createMatch(env) {
   };
   function propSetup(c) {
     timers.forEach((t) => (t.dead = true)); timers.length = 0; resetScene();
-    S.drill = null; setTargets(null); keeper.root.visible = false; rivalM.visible = false; stroke = null; ghost = null; S.swipe = false;
+    S.drill = null; setTargets(null); keeper.root.visible = false; rivalM.visible = false; dropStroke(); S.swipe = false;
+    M.live = false; IN.state = 'idle';   // a prop drill is not a moment: it never reports done
     PD = {
       type: c.type, epoch: null, frozen: null, over: null, i: 0, beats: c.beats || [], vel: V(), blink: 0, wob: 0,
       light: null, lockUntil: 0, to: V(0, 0, RUN_Z), pop: POD_AT.map(() => 0), hits: 0,
@@ -1473,7 +1779,7 @@ export function createMatch(env) {
     if (PD.epoch === null || PD.over) return;
     const p = at(e); let best = -1, bd = Math.max(46, W * 0.17);
     props.pods.forEach((pod, i) => { const q = tmp.copy(pod.g.position).project(camera), d = Math.hypot((q.x * 0.5 + 0.5) * W - p.x, (-q.y * 0.5 + 0.5) * H - p.y); if (d < bd) { bd = d; best = i; } });
-    if (best >= 0) on.swipe({ kind: 'pod', pod: best, t: pdNow() });
+    if (best >= 0) emit('swipe', { kind: 'pod', pod: best, t: pdNow() });
   }
   function updateProp(dt, rdt) {
     const now = pdNow(), pos = ballHolder.position, cam = PD_CAM[PD.type];
@@ -1567,18 +1873,23 @@ export function createMatch(env) {
   function startFlight() {
     if (S.phase === 'kick') setPhase('flight');
     flight.active = true; sfx(flight.by === 'us' && S.perfect ? 'kick_power' : 'kick'); buzz(18); fovTarget = 44;
-    if (!(S.drill && S.drill.targets)) later(flight.keeper.delay, keeperGo, true);
+    flight.camFrom = camPos.clone();
+    if (!(S.drill && S.drill.targets)) later(flight.keeper.wait, keeperGo, true);
   }
-  function updateBall(dt) {
+  function updateBall(dt, rdt) {
     if (!flight.active) return;
     const pos = ballHolder.position;
-    if (flight.held) { pos.copy(keeper.handsWorld()); return; }
+    if (flight.held) { // in his hands: gathered in over a moment, not snapped there
+      flight.grab = Math.min(1, flight.grab + dt / 0.09);
+      pos.lerp(keeper.handsWorld(), flight.grab);
+      return;
+    }
     if (flight.mode === 'curve') {
       flight.u += dt / flight.D;
       const u = Math.min(flight.u, 1); bez(u, pos);
       if (!slowTimer && (S.drill ? S.drillShot && (S.drillShot.near || S.drillShot.gold) : flight.outcome === 'goal' || flight.outcome === 'save') && pos.z > GOAL_Z - (S.drill ? 0.9 : 2.2) && !reduced) slowTimer = S.drill ? 0.35 : 0.55;
-      const hands = keeper.handsWorld();
-      if (flight.outcome === 'save' && (pos.distanceTo(hands) < 0.3 || pos.z >= GOAL_Z - 0.4)) {
+      // a save is made at his hands, or (should the dive fall short of them) as the ball reaches the keeper's line
+      if (flight.outcome === 'save' && (pos.distanceTo(keeper.handsWorld()) < 0.3 || u >= flight.keeper.uK)) {
         flight.mode = 'free'; bezD(u, flight.vel).multiplyScalar(1 / flight.D);
         if (flight.keeper.catch) flight.held = true;
         else flight.vel.set(Math.sign(pos.x - keeper.root.position.x || 1) * (1.6 + Math.random()), 2.4 + Math.random() * 1.2, -Math.abs(flight.vel.z) * 0.3);
@@ -1591,6 +1902,7 @@ export function createMatch(env) {
         else if (flight.outcome === 'miss') resolve('miss');
       }
     } else {
+      flight.free = (flight.free || 0) + dt;
       flight.vel.y -= 9.8 * dt; pos.addScaledVector(flight.vel, dt);
       // target practice: from the targets to the net the ball stays on the camera's line through
       // the point where it crossed their plane, and the net holds it there. Seen from behind the
@@ -1608,7 +1920,8 @@ export function createMatch(env) {
       // a beaten keeper lies in the net: the ball rolls round him, never through
       const pushed = keeper.pushOut(pos, BALL_R);
       if (pushed) { const into = flight.vel.dot(pushed); if (into < 0) flight.vel.addScaledVector(pushed, -into * 1.4); flight.vel.multiplyScalar(0.7); }
-      if (flight.outcome === 'goal' && !flight.resolved && pos.z >= GOAL_Z + GD - 0.2) { pos.z = GOAL_Z + GD - 0.2; flight.vel.z *= -0.15; flight.vel.x *= 0.3; flight.vel.y *= 0.3; resolve('goal'); }
+      // a goal is a goal once the ball is in the net, and also if something in there (the keeper on the turf) has kept it off the back of it
+      if (flight.outcome === 'goal' && !flight.resolved && (pos.z >= GOAL_Z + GD - 0.2 || flight.free > 0.6)) { if (pos.z >= GOAL_Z + GD - 0.2) { pos.z = GOAL_Z + GD - 0.2; flight.vel.z *= -0.15; flight.vel.x *= 0.3; flight.vel.y *= 0.3; } resolve('goal'); }
       if (flight.outcome === 'goal' && flight.resolved) pos.z = Math.min(pos.z, GOAL_Z + GD - 0.15);
       if (pos.z > GOAL_Z + 3.5) { pos.z = GOAL_Z + 3.5; flight.vel.z *= -0.2; }
       if (pos.y < BALL_R) { // a bounce scrubs speed; a rolling ball only slows a little
@@ -1619,15 +1932,32 @@ export function createMatch(env) {
     }
     ball.rotation.x += flight.spin.x * dt * (flight.mode === 'curve' ? 1 : 0.3); ball.rotation.y += flight.spin.y * dt;
     if ((S.phase === 'flight' || D.shooting || (P.active && S.phase === 'passing')) && !flight.resolved) {
-      camTarget.look.lerp(tmp.set(pos.x * 0.7, Math.max(0.8, pos.y), GOAL_Z), 0.15);
       const back = flight.p1.clone().sub(flight.p0).setY(0).normalize();
-      if (S.drill && S.drill.targets) {
+      if (flight.by !== 'us') {
+        // A teammate's first-time finish, or their forward's shot: the camera stays behind the
+        // play and only turns to the goal and closes in with its lens until the goal fills the
+        // picture (flying in from there took it through the men in between).
+        camTarget.look.lerp(tmp.set(pos.x * 0.25, 1.0, GOAL_Z), 1 - Math.exp(-7 * rdt));
+        fovTarget = clamp(THREE.MathUtils.radToDeg(2 * Math.atan((GW / 2 + 0.1) / (camPos.distanceTo(tmp2.set(0, 1, GOAL_Z)) * camera.aspect))), 30, 50);
+        camTarget.k = 2;
+      } else if (S.drill && S.drill.targets) {
+        camTarget.look.lerp(tmp.set(pos.x * 0.7, Math.max(0.8, pos.y), GOAL_Z), 1 - Math.exp(-9.75 * rdt));
         // target practice: on the ball's own line and near the height it arrives at, so that on
         // the way in it is drawn over the spot it is going to and not over the ring beside it
         if (flight.mode === 'curve') camTarget.pos.copy(pos).addScaledVector(back, -3.2).setY(0.75 + flight.p1.y * 0.5);
-      } else { camTarget.pos.copy(pos).addScaledVector(back, -3.2).setY(1.55 + pos.y * 0.15); camTarget.pos.x = camTarget.pos.x * 0.6 + 0.4; }
-      if (camTarget.pos.z > GOAL_Z - 4.6) camTarget.pos.z = GOAL_Z - 4.6;
-      camTarget.k = 3.2;
+        if (camTarget.pos.z > GOAL_Z - 4.6) camTarget.pos.z = GOAL_Z - 4.6;
+        camTarget.k = 4.2;
+      } else {
+        camTarget.look.lerp(tmp.set(pos.x * 0.7, Math.max(0.8, pos.y), GOAL_Z), 1 - Math.exp(-9.75 * rdt));
+        // It goes after the ball over the striker's head and comes down in front of him, before
+        // the goal. (It used to drop to shoulder height behind the ball at once, which took it
+        // past his ear, or through the wall, with his back across the picture.)
+        // It passes him on the side the ball is going to, so he leaves the picture by its edge.
+        const u = smooth(0, 1, clamp(flight.u, 0, 1)), from = flight.camFrom || camPos, side = flight.p1.x >= flight.p0.x * 0.3 ? 1 : -1;
+        const end = tmp3.set(flight.p1.x * 0.35 + side * 1.4, 2.0, Math.max(GOAL_Z - 6.8, flight.p0.z + 2.2));
+        camTarget.pos.lerpVectors(from, end, u); camTarget.pos.y = lerp(Math.max(from.y, 2.9), 2.0, u * u);
+        camTarget.k = 4.2;
+      }
     }
     trailPts.unshift(pos.clone()); if (trailPts.length > TRAIL) trailPts.pop();
   }
@@ -1639,19 +1969,42 @@ export function createMatch(env) {
 
   // -------------------------------------------------------------- loop
   const clock = new THREE.Clock();
-  let simTime = 0, worldTime = 0, raf = 0, paused = false, disposed = false;
+  let simTime = 0, worldTime = 0, raf = 0, paused = false, disposed = false, broken = 0, blind = 0, dead = false, glLost = 0;
   const timers = [];
   // later(): game-clock timers so slow motion and test stepping stay in sync
   function later(sec, fn, world = false) { timers.push({ at: (world ? worldTime : simTime) + sec, fn, world }); }
   function runTimers() { const due = timers.filter((t) => (t.world ? worldTime : simTime) >= t.at); if (!due.length) return; for (const t of due) timers.splice(timers.indexOf(t), 1); for (const t of due) if (!t.dead) t.fn(); }
   function frame() {
-    if (disposed) return;
+    if (disposed || dead) return;
     raf = requestAnimationFrame(frame);
     const raw = clock.getDelta(), rdt = Math.min(raw, 1 / 20);
-    if (paused) return;
-    step(rdt); renderer.info.reset(); composer.render();
+    // (while the browser has the GL context the picture stands still, so the moment waits too:
+    // it used to run on unseen, and came back answered by nobody)
+    if (paused || glLost) return;
+    safeStep(rdt); if (dead) return;
+    try { renderer.info.reset(); composer.render(); blind = 0; } catch (e) { log('draw', e); if (++blind > 30) fatal(e); }
     govern(raw);
   }
+  // A frame that throws must not freeze the match on a picture: the moment is ended (the
+  // screen moves on) and the next one starts clean.
+  function safeStep(rdt) {
+    try { step(rdt); broken = 0; } catch (e) {
+      log('frame', e);
+      if (++broken > 30) { fatal(e); return; }
+      try { if (M.live) done(); } catch (x) { log('done', x); }
+    }
+  }
+  // Only a scene that cannot draw at all gives up (every frame throws, or the browser took the
+  // GL context away and did not give it back): it says so once and stops, and the screen
+  // falls back to the 2D match, which carries on from the same moment.
+  function fatal(why) {
+    if (dead || disposed) return;
+    dead = true; cancelAnimationFrame(raf);
+    log('fatal', why); emit('failed', String((why && why.message) || why).slice(0, 300));
+  }
+  const onGlLost = () => { if (!disposed && !glLost) glLost = setTimeout(() => fatal('webgl context lost'), 4000); };
+  const onGlBack = () => { clearTimeout(glLost); glLost = 0; try { bakeEnvironment(); } catch (e) { log('restore', e); } };
+  canvas.addEventListener('webglcontextlost', onGlLost); canvas.addEventListener('webglcontextrestored', onGlBack);
   // Quality governor: a phone that keeps missing frames draws fewer pixels, then drops the
   // bloom. Only ever steps down, so it cannot flicker between two levels.
   const gov = { t: 0, n: 0, wait: 2 };
@@ -1667,16 +2020,33 @@ export function createMatch(env) {
     else return;
     gov.wait = 1.5;
   }
+  /** Eases a toward b at `rate` per second, the same at any frame rate. */
+  const ease = (a, b, rate, rdt) => a + (b - a) * (1 - Math.exp(-rate * rdt));
+  /** The screen never answered: the moment ends with the outcome that leaves the score alone. */
+  function giveUp() {
+    log('verdict', `no answer to ${IN.input && IN.input.kind} after ${VERDICT_MAX} s`);
+    const i = IN.input || {};
+    if (S.shotKind) shoot({ power: (i.power || 300) / 1000, outcome: 'saved', x: clamp(i.aim || 0, -900, 900), y: clamp(i.lift || 300, 60, 900), perfect: false, assisted: !!i.assisted, curl: i.curl, drill: S.drill ? { hit: null, gold: false, combo: 0, near: false } : undefined });
+    else if (S.kind === 'pass') passTo(P.side, 'lost');
+    else { emit('skipped'); IN.state = 'told'; slideVerdict(D.skip === 'stopped' ? 'stopped' : D.skip === 'conceded' ? 'conceded' : 'survived'); }
+  }
   function step(rdt) {
     simTime += rdt; const time = simTime;
-    const drawing = S.phase === 'aim' && S.run;   // swipe controls: the world waits for the stroke in slow motion
-    if (S.phase === 'replay') { slowTimer = 0; worldScale = lerp(worldScale, flight.resolved || ballHolder.position.z > GOAL_Z - 1.8 ? REPLAY_SLOW : 1, 0.3); }
-    else if (drawing) {
-      worldScale = lerp(worldScale, S.run.scale, 0.25);
-      if (!S.swiped) { S.run.real += rdt; on.ring(clamp(1 - S.run.real / S.run.win, 0, 1)); if (S.run.real >= S.run.win) expireShot(); }
-    } else if (slowTimer > 0) { slowTimer -= rdt; worldScale = lerp(worldScale, 0.3, 0.25); if (slowTimer <= 0) slowTimer = -1; }
-    else if (S.phase === 'defend' && D.dip > 0 && !S.drill && !reduced) worldScale = lerp(worldScale, READ_SLOW, 0.12);   // the shoulder has dropped: a breath to read it
-    else worldScale = lerp(worldScale, 1, S.phase === 'runup' ? 0.4 : 0.08);
+    // the moment's own clock: one that has not ended by now never will on its own
+    if (M.live) { M.t += rdt; if (M.t > M.max) { log('moment', `ended by the clock in phase ${S.phase}`); done(); } }
+    // the pace of the world
+    const held = IN.state === 'sent' && (shotHeld() || passHeld() || slideHeld());
+    if (held) { IN.hold += rdt; if (IN.hold >= VERDICT_MAX) giveUp(); }
+    if (held && IN.state === 'sent') worldScale = 0.03;   // the action waits where the outcome has to show
+    else if (S.phase === 'replay') { slowTimer = 0; worldScale = ease(worldScale, flight.resolved || ballHolder.position.z > GOAL_Z - 1.8 ? REPLAY_SLOW : 1, 21, rdt); }
+    else if (S.phase === 'aim' && S.run && S.run.slow) {
+      // swipe controls: the world waits for the stroke. The gauge runs on the real clock and he is where it says
+      const r = S.run; r.real += rdt; r.g = shotGauge(r);
+      worldScale = clamp((r.hold * r.g - r.s) / Math.max(runV(r.t, false) * rdt, 1e-6), 0.02, 1);
+      if (r.g >= 1) expireShot();
+    } else if (slowTimer > 0) { slowTimer -= rdt; worldScale = ease(worldScale, 0.3, 17, rdt); if (slowTimer <= 0) slowTimer = -1; }
+    else if (S.phase === 'defend' && D.dip > 0 && !S.drill && !reduced) worldScale = ease(worldScale, READ_SLOW, 7.5, rdt);   // the shoulder has dropped: a breath to read it
+    else worldScale = ease(worldScale, 1, S.phase === 'runup' ? 40 : 5, rdt);
     if (S.phase === 'aim' || S.phase === 'intro' || S.phase === 'defend-intro' || S.phase === 'pass') slowTimer = 0;
     const dt = rdt * worldScale;
     worldTime += dt; runTimers(); updateCut(rdt);
@@ -1691,8 +2061,7 @@ export function createMatch(env) {
     for (const x of wall) if (x.m.visible) x.a.update(dt);
     for (const f of fans) f.a.update(dt);
     fansCalm(); stands.update(dt, worldTime);
-    updateKick(dt); updateDefense(dt); updatePass(dt); poseRival();
-    if (S.phase === 'pass') on.ring(tri(P.t, PASS_PERIOD));
+    updateKick(dt); updateDefense(dt); updatePass(dt, rdt); poseRival(); poseMates(rdt);
     keeper.update(dt, time, flight.active ? ballHolder.position : null);
     heroFeet.on = hero.cur !== hero.A.slideR && hero.cur !== hero.A.slideL && !(PD && PD.type !== 'pas');   // he darts and runs on the spot in the other drills
     heroFeet.apply(dt);
@@ -1701,24 +2070,22 @@ export function createMatch(env) {
     for (const x of wall) if (x.m.visible) x.feet.apply(dt);
     for (const f of fans) f.feet.apply(dt);
     heroM.position.y = 0; heroGround.apply(); if (rivalM.visible) { rivalM.position.y = 0; rivalGround.apply(); }
-    updateBall(dt); updateNet(dt); updateConfetti(dt); updateTrail(dt); updateTargets(rdt, time); updateBallMark(rdt);
+    updateBall(dt, rdt); updateNet(dt); updateConfetti(dt); updateTrail(dt); updateTargets(rdt, time); updateBallMark(rdt);
     if (PD) updateProp(dt, rdt);
     ballShadow.position.set(ballHolder.position.x, 0.005, ballHolder.position.z); ballShadow.material.opacity = 0.4 / (1 + ballHolder.position.y * 1.5);
 
     if (S.phase === 'celebrate') celebrateCam(time);
-    if (S.phase === 'aim') { fovTarget = 46; const c = shotCam(); camTarget.pos.copy(c.pos).add(tmp.set(Math.sin(time * 0.5) * 0.05, Math.sin(time * 0.8) * 0.02, 0)); camTarget.look.copy(c.look); if (!S.swipe) camTarget.look.add(tmp.set((aim.x - shot.B0.x * 0.25) * 0.12, (aim.y - 1.1) * 0.08, 0)); }
+    if (S.phase === 'aim' || S.phase === 'runup' || S.phase === 'kick') { fovTarget = 46; const c = shotCam(); camTarget.pos.copy(c.pos).add(tmp.set(Math.sin(time * 0.5) * 0.05, Math.sin(time * 0.8) * 0.02, 0)); camTarget.look.copy(c.look); camTarget.k = 2.6; if (!S.swipe) camTarget.look.add(tmp.set((aim.x - shot.B0.x * 0.25) * 0.12, (aim.y - 1.1) * 0.08, 0)); }
     if (S.phase === 'menu') { const a = time * 0.12; camTarget.pos.set(Math.sin(a) * 9, 3.2, GOAL_Z - Math.cos(a) * 9 + 1); camTarget.look.set(0, 1, GOAL_Z - 2); camTarget.k = 1; }
     if (S.phase === 'defend' || S.phase === 'defend-intro') fovTarget = 50;
     if (S.phase === 'pass' || S.phase === 'pass-intro') fovTarget = 52;
 
     const k = 1 - Math.exp(-camTarget.k * rdt);
     camPos.lerp(camTarget.pos, k); camLook.lerp(camTarget.look, k);
-    // the camera never passes through a player: it slides round him
+    // the camera never passes through a player: it is eased out of his way, never thrown (the throw was a jump in the picture)
     for (const m of [heroM, rivalM, ...mates.map((x) => x.m)]) if (m.visible) {
       const h = bone(m, 'Hips').getWorldPosition(camAvoid), dx = camPos.x - h.x, dz = camPos.z - h.z, d = Math.hypot(dx, dz);
-      if (camPos.y < 2.1 && d < CAM_CLEAR && d > 1e-4) { camPos.x = h.x + (dx * CAM_CLEAR) / d; camPos.z = h.z + (dz * CAM_CLEAR) / d; }
-      // chasing the ball past the striker: go over his shoulder, not past his ear
-      if (flight.active && !flight.resolved && d < 2.6) camPos.y = Math.max(camPos.y, 1.55 + (1 - Math.max(d, CAM_CLEAR) / 2.6) * 1.2);
+      if (camPos.y < 2.1 && d < CAM_CLEAR && d > 1e-4) { const push = Math.min(CAM_CLEAR - d, 9 * rdt); camPos.x += (dx / d) * push; camPos.z += (dz / d) * push; camPos.y += Math.min(2.1 - camPos.y, 6 * rdt); }
     }
     // chasing a free kick: over the wall, not through their faces
     if (S.wall && flight.active && !flight.resolved && S.phase !== 'replay') for (const x of wall) {
@@ -1728,6 +2095,15 @@ export function createMatch(env) {
     camera.position.copy(camPos); if (shake > 0.001) { camera.position.add(tmp.set((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake, 0)); shake *= Math.pow(0.02, rdt); }
     camera.lookAt(camLook);
     camera.fov += (fovTarget - camera.fov) * Math.min(1, rdt * 4); camera.updateProjectionMatrix();
+    // the gauge, where the player is looking (after the camera: it is pinned to the picture)
+    const gp = S.swipe && M.live ? gaugePin() : null;
+    if (gp) {
+      if (S.kind !== 'pass') gauge.warn = false;
+      placeGauge(gp, IN.state === 'open' && (S.phase === 'aim' ? !!S.run : S.phase === 'pass' || S.phase === 'defend'));
+      // the stroke being drawn takes the colour of the strike it would be right now
+      if (IN.state === 'open' && S.phase === 'aim' && stroke && stroke.pts.length > 1) previewShot();
+    } else { gauge.on = false; lens.want = 0; }
+    updateLens(rdt);
     drawInk(rdt);
   }
 
@@ -1762,21 +2138,34 @@ export function createMatch(env) {
     clock.getDelta(); frame();
   });
 
+  // What the screen calls must never throw back at it: in the WebView that is a message handler,
+  // and on the web it is the screen's own input handler, which then leaves the moment
+  // unanswered. A verdict that cannot be acted out ends the moment (the match behind it has
+  // the outcome already); anything else is only reported.
+  const told = (what, fn) => (...a) => { try { fn(...a); } catch (e) { log(what, e); if (M.live) later(0.05, done); } };
+  const asked = (what, fn) => (...a) => { try { fn(...a); } catch (e) { log(what, e); } };
   const api = {
     /** Sets up a moment: { kind, attackSide?, openSide?, skip? }. The first one opens without a cut. */
-    start(m) { if (S.phase === 'menu' || (S.drill && S.drill.targets && m.drill && m.drill.targets)) startMoment(m); else cutTo(() => startMoment(m)); },
+    start(m) {
+      // (a moment whose setup throws still ends, once, like any other)
+      const go = () => { M.live = true; M.t = 0; try { startMoment(m); } catch (e) { log('start', e); M.live = true; later(0.05, done); } };
+      if (S.phase === 'menu' || (S.drill && S.drill.targets && m.drill && m.drill.targets)) go();
+      else { M.live = false; IN.state = 'idle'; timers.forEach((t) => (t.dead = true)); timers.length = 0; dropStroke(); cutTo(go); }   // what is left of a moment that is cut short does not open it again
+    },
     phase: () => S.phase,
     /** The aim in engine units: aim −1000 (left post) .. 1000, lift 0 .. 1000 (bar). */
     aim: () => ({ aim: Math.round(clamp(-aim.x / (GW / 2), -1, 1) * 1000), lift: Math.round(clamp(aim.y / GH, 0, 1) * 1000) }),
     setCharging(v) { S.charging = !!v; },
-    shoot,
-    /** Timing of the defense or pass ring right now, 0..1000. */
-    timing: () => (S.phase === 'pass' ? passTiming() : Math.round(defTiming(heroM.position.z - D.z))),
-    tackle,
-    passTo,
+    /** A button of the screen: { kind: 'shot', power, assisted? } or { kind: 'side', side }. Reported back as a swipe. */
+    act: asked('act', act),
+    shoot: told('shoot', shoot),
+    /** The gauge right now, 0..1000: the shot's, the pass ring's or the defense's. */
+    timing: () => (S.phase === 'pass' ? passTiming() : S.phase === 'aim' && S.run ? Math.round(S.run.g * 1000) : D.active ? Math.round(defTiming(heroM.position.z - D.z)) : 0),
+    tackle: told('tackle', tackle),
+    passTo: told('passTo', passTo),
     /** Training pitch: the prop drills (duvar pası, ışık avı, dur kalk). */
-    drill: propDrill,
-    setPaused(p) { paused = !!p; if (!paused) clock.getDelta(); },
+    drill: asked('drill', propDrill),
+    setPaused(p) { paused = !!p; if (paused) onLost(); else clock.getDelta(); },
     /** Resolves once every shader is compiled and the scene is drawing. */
     ready,
     /** Test hook: steps the game clock by `sec` at 60 fps and draws once. */
@@ -1794,8 +2183,9 @@ export function createMatch(env) {
     /** Test hook: what the last frame drew. */
     stats: () => ({ calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, programs: renderer.info.programs.length, textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries }),
     dispose() {
-      disposed = true; cancelAnimationFrame(raf); ro?.disconnect();
-      canvas.removeEventListener('pointerdown', onDown); window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); window.removeEventListener('pointercancel', onUp);
+      disposed = true; cancelAnimationFrame(raf); ro?.disconnect(); clearTimeout(glLost);
+      canvas.removeEventListener('webglcontextlost', onGlLost); canvas.removeEventListener('webglcontextrestored', onGlBack);
+      canvas.removeEventListener('pointerdown', onDown); window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', onUp); window.removeEventListener('pointercancel', onUp); window.removeEventListener('blur', onLost);
       composer.dispose(); renderer.dispose(); renderer.forceContextLoss();
       canvas.remove(); cutEl.remove(); ink.remove();
     },
