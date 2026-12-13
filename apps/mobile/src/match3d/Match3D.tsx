@@ -210,7 +210,7 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
     setPlayKind(kind);
     playing.current = { i: m.i, kind };
     lastSide.current = null; lastTiming.current = 0; lastShown.current = null; lateShot.current = false; latePass.current = false;
-    setAimed(false); setNudge(false);
+    setAimed(false); setNudge(false); setBig(null); setGrade(null);
     setBanner({ text: t(BANNER[mo.kind], { minute: mo.minute }), def: kind === 'defense', id: Date.now() });
     const shots = m.plan.moments.slice(0, m.i).filter(x => x.kind === 'shot').length;
     if (kind === 'defense') say('m3.coach.defense');
@@ -219,7 +219,8 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
     else if (kind === 'freekick') say('m3.coach.freekick');
     else if (kind === 'penalty') say('m3.coach.penalty');
     else if (useGame.getState().assisted) say('match.coach.assisted');
-    else say(shots === 0 ? 'm3.coach.first' : shots % 3 === 0 ? 'm3.coach.shot' : 'm3.coach.angle');
+    // (the far corner is only wider when he really is to one side of the goal)
+    else say(shots === 0 ? 'm3.coach.first' : mo.spot && mo.spot !== 'center' && shots % 3 !== 0 ? 'm3.coach.angle' : 'm3.coach.shot');
     sc.start({
       kind, attackSide: mo.attackSide, openSide: mo.openSide, spot: mo.spot,
       skip: kind === 'defense' ? skippedDefense(m.setup, m.i) : undefined,
@@ -289,14 +290,18 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
     const m = useGame.getState().match;
     if (!m) return;
     const i = m.i;
+    // What the coach says is about what the player did: a clean answer that the dice turned
+    // down is not called a mistake (it used to blame the timing of every lost pass).
+    const timed = Math.abs(lastTiming.current - TIMING_TARGET) <= TIMED_WINDOW;
+    const read = lastSide.current !== null && lastSide.current === m.plan.moments[i]?.attackSide;
     if (r.kind === 'stopped') {
       pop('m3.big.stopped', 'lime'); mark(i, 'good');
-      say(Math.abs(lastTiming.current - TIMING_TARGET) <= TIMED_WINDOW ? 'm3.coach.stoppedTimed' : 'm3.coach.stoppedLucky');
+      say(read && timed ? 'm3.coach.stoppedTimed' : read || !lastSide.current ? 'm3.coach.stoppedLucky' : 'm3.coach.stoppedWrong');
     } else if (r.kind === 'lost') {
       pop('m3.big.lost', 'red'); mark(i, 'bad');
       if (latePass.current) say('m3.coach.passLate');
       else if (r.marked) say('m3.coach.passMarked', { name: mateName(lastSide.current ?? 'left') });
-      else say('m3.coach.passLost');
+      else say(timed ? 'match.coach.passUnlucky' : 'm3.coach.passLost');
     } else if (r.by === 'mate') {
       pop('m3.big.assist', 'lime'); mark(i, 'good'); duckMusic(2000);
       say('m3.coach.assist', { name: mateName(lastSide.current ?? 'left') });
@@ -322,7 +327,7 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
         else say('m3.coach.beaten');
       } else if (r.kind === 'save') { pop('m3.big.keeper', 'white'); say('m3.coach.theirSave'); }
       else if (r.kind === 'post') { pop('m3.big.post', 'white'); say('m3.coach.theirPost'); }
-      else { pop('m3.big.miss', 'white'); say(lastSide.current ? 'm3.coach.theirMiss' : 'm3.coach.skipped'); }
+      else { pop('m3.big.miss', 'white'); say(!lastSide.current ? 'm3.coach.skipped' : read && timed ? 'm3.coach.beaten' : 'm3.coach.theirMiss'); }
     }
   }, [mark, pop, say]);
 
@@ -370,7 +375,7 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
         ring: (p) => { leftRing.current?.set(p); rightRing.current?.set(p); },
         swipe: (s) => handlers.current.onSwipe(s),
         grade: (q: ShotGrade | DefenseGrade) => {
-          const tone: Tone = q in SHOT_GRADE ? SHOT_GRADE[q as ShotGrade] : q === 'perfect' || q === 'timed' ? 'lime' : 'muted';
+          const tone: Tone = q in SHOT_GRADE ? SHOT_GRADE[q as ShotGrade] : q === 'perfect' || q === 'timed' ? 'lime' : q === 'wrong' ? 'red' : 'muted';
           setGrade({ text: t(`m3.grade.${q}` as Key), tone, id: Date.now() });
         },
         result: (r) => handlers.current.onResult(r),
@@ -489,7 +494,9 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
 
   const m = match;
   const minute = between ? clock : moment ? moment.minute : 90;
-  const score = m ? liveScore(m, between ? clock + 1 : minute) : { us: 0, them: 0 };
+  // The engine has the outcome the instant the player answers; the score waits for the picture
+  // (it used to count the goal while the ball was still on its way).
+  const score = m ? liveScore(m, between ? clock + 1 : minute, live && !dots[m.i] ? m.i : undefined) : { us: 0, them: 0 };
   const homeName = m?.kind === 'league' ? career?.contract?.clubName : m?.kind === 'mahalle' ? mahalleName : undefined;
   const homeCode = homeName ? crestCode(homeName) : t('club.home.code');
   const awayCode = m?.opponentName ? crestCode(m.opponentName) : t('club.away.code');

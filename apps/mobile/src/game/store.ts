@@ -258,11 +258,11 @@ interface GameState {
   setAssisted(v: boolean): void;
 }
 
-/** Team score so far: the player's goals and assists, and the other goals before `minute`. */
-export function liveScore(m: LiveMatch, minute: number) {
+/** Team score so far: the player's goals and assists, and the other goals before `minute`. `hide`: a moment whose outcome the picture has not shown yet. */
+export function liveScore(m: LiveMatch, minute: number, hide?: number) {
   let us = 0, conceded = 0;
-  for (const o of m.outcomes) {
-    if (!o || o.kind === 'halftime') continue;
+  for (const [i, o] of m.outcomes.entries()) {
+    if (!o || o.kind === 'halftime' || i === hide) continue;
     if (o.kind === 'defense') { if (o.outcome === 'conceded') conceded++; }
     else if (o.outcome === 'goal' || o.outcome === 'assist') us++;
   }

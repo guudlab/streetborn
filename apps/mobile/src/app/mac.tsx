@@ -323,7 +323,8 @@ function Match2D() {
 
   const m = match;
   const minute = between ? clock : moment ? moment.minute : 90;
-  const score = m ? liveScore(m, between ? clock + 1 : minute) : { us: 0, them: 0 };
+  // (the score waits for the picture: the outcome is known as soon as the player answers)
+  const score = m ? liveScore(m, between ? clock + 1 : minute, busy && !card && !between && finishing === 'no' ? m.i : undefined) : { us: 0, them: 0 };
   const total = m?.plan.moments.length ?? 3;
   // Fixture matches name the real sides: the club in the league, the mahalle in a mahalle match.
   const homeName = m?.kind === 'league' ? career?.contract?.clubName : m?.kind === 'mahalle' || m?.kind === 'meydan' ? mahalleName : undefined;

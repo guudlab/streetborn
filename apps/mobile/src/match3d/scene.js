@@ -1422,11 +1422,12 @@ export function createMatch(env) {
     const timing = Math.round(defTiming(heroM.position.z - D.z));
     if (timing < DEF_CUE * 1000) { gauge.shake = 0.35; return false; }   // too soon to be an answer (it used to burn the moment)
     beginSlide(side === 'right' ? 1 : -1, timing);
-    gradeSlide(timing);
+    gradeSlide(side === 'right' ? 1 : -1, timing);
     commit({ kind: 'side', side, timing });
     return true;
   }
-  const gradeSlide = (timing) => { const e = Math.abs(timing - 750); emit('grade', e <= 60 ? 'perfect' : e <= 150 ? 'timed' : timing < 750 ? 'early' : 'late'); };
+  // (a slide the wrong way is told so at once: it used to be praised for its timing, and then beaten)
+  const gradeSlide = (side, timing) => { const e = Math.abs(timing - 750); emit('grade', side !== D.s ? 'wrong' : e <= 60 ? 'perfect' : e <= 150 ? 'timed' : timing < 750 ? 'early' : 'late'); };
   /** He goes to ground toward `side` (+1 right, −1 left): far enough, and for long enough, to meet the ball where the forward is bringing it. */
   function beginSlide(side, timing) {
     D.tapped = true; D.side = side; D.timing = timing;
@@ -1446,7 +1447,7 @@ export function createMatch(env) {
   /** The engine's verdict on the slide: side +1 right, −1 left, the timing, the outcome. */
   function tackle(side, timing, outcome) {
     // called without an answer from here (a caller that read the ring itself): the call is the answer
-    if (IN.state === 'open' && S.phase === 'defend') { beginSlide(side, timing); gradeSlide(timing); commit({ kind: 'side', side: side > 0 ? 'right' : 'left', timing }, true); }
+    if (IN.state === 'open' && S.phase === 'defend') { beginSlide(side, timing); gradeSlide(side, timing); commit({ kind: 'side', side: side > 0 ? 'right' : 'left', timing }, true); }
     if (IN.state !== 'sent' || S.kind !== 'defense' || !D.slide) return;
     IN.state = 'told';
     slideVerdict(outcome);
@@ -1965,7 +1966,7 @@ export function createMatch(env) {
 
   // -------------------------------------------------------------- loop
   const clock = new THREE.Clock();
-  let simTime = 0, worldTime = 0, raf = 0, paused = false, disposed = false, broken = 0, blind = 0, dead = false;
+  let simTime = 0, worldTime = 0, raf = 0, paused = false, disposed = false, broken = 0, blind = 0, dead = false, glLost = 0;
   const timers = [];
   // later(): game-clock timers so slow motion and test stepping stay in sync
   function later(sec, fn, world = false) { timers.push({ at: (world ? worldTime : simTime) + sec, fn, world }); }
@@ -1974,7 +1975,9 @@ export function createMatch(env) {
     if (disposed || dead) return;
     raf = requestAnimationFrame(frame);
     const raw = clock.getDelta(), rdt = Math.min(raw, 1 / 20);
-    if (paused) return;
+    // (while the browser has the GL context the picture stands still, so the moment waits too:
+    // it used to run on unseen, and came back answered by nobody)
+    if (paused || glLost) return;
     safeStep(rdt); if (dead) return;
     try { renderer.info.reset(); composer.render(); blind = 0; } catch (e) { log('draw', e); if (++blind > 30) fatal(e); }
     govern(raw);
@@ -1996,7 +1999,6 @@ export function createMatch(env) {
     dead = true; cancelAnimationFrame(raf);
     log('fatal', why); emit('failed', String((why && why.message) || why).slice(0, 300));
   }
-  let glLost = 0;
   const onGlLost = () => { if (!disposed && !glLost) glLost = setTimeout(() => fatal('webgl context lost'), 4000); };
   const onGlBack = () => { clearTimeout(glLost); glLost = 0; try { bakeEnvironment(); } catch (e) { log('restore', e); } };
   canvas.addEventListener('webglcontextlost', onGlLost); canvas.addEventListener('webglcontextrestored', onGlBack);

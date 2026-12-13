@@ -45,6 +45,10 @@ export function Saha3D({ events, onScene, onFail }: {
   const [bridge, setBridge] = useState<SceneBridge | null>(null);
   const [progress, setProgress] = useState(0);
   const [ready, setReady] = useState(false);
+  // What a failure means changes as the round goes on (talim.tsx: nothing played yet, or a
+  // round to close with what was played), and the scene below is built once: it calls the latest.
+  const fail = useRef(onFail);
+  fail.current = onFail;
 
   useEffect(() => {
     const native = Platform.OS !== 'web';
@@ -63,7 +67,7 @@ export function Saha3D({ events, onScene, onFail }: {
       const on: MatchEnv['on'] = {
         phase: ev('phase'), aimed: ev('aimed'), ring: ev('ring'), swipe: ev('swipe'), grade: ev('grade'), result: ev('result'), skipped: ev('skipped'), done: ev('done'),
         // The pitch cannot draw any more: the round ends with what was played (talim.tsx).
-        failed: (why) => { if (!cancelled) onFail(new Error(why)); },
+        failed: (why) => { if (!cancelled) fail.current(new Error(why)); },
       };
       // The drill's own rows (balls left, combo) sit over the top of the pitch: the scene keeps its gauge below them.
       const hud = { top: 44, bottom: 0 };
@@ -89,7 +93,7 @@ export function Saha3D({ events, onScene, onFail }: {
       if (cancelled) return;
       setReady(true);
       onScene(sc);
-    })().catch((e: unknown) => { if (!cancelled) onFail(e); });
+    })().catch((e: unknown) => { if (!cancelled) fail.current(e); });
     return () => { cancelled = true; sc?.dispose(); bridge?.dispose(); };
   }, [bridge]); // eslint-disable-line react-hooks/exhaustive-deps
 

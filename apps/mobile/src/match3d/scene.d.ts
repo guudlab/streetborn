@@ -11,7 +11,8 @@ export type ScenePhase =
   | 'pass-intro' | 'pass' | 'passing' | 'defend-intro' | 'defend' | 'tackle' | 'drill';
 
 export type ShotGrade = 'perfect' | 'good' | 'over' | 'weak';
-export type DefenseGrade = 'perfect' | 'timed' | 'early' | 'late';
+/** `wrong`: the slide went the other way from the forward. */
+export type DefenseGrade = 'perfect' | 'timed' | 'early' | 'late' | 'wrong';
 
 export type SceneResult =
   | { kind: 'goal' | 'save' | 'post' | 'miss'; by: 'us' | 'mate' | 'them'; q: ShotGrade; central: boolean; perfect: boolean }
