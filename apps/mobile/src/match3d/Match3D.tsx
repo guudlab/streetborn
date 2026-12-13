@@ -19,6 +19,7 @@ import { HowTo } from '../ui/drills/HowTo.tsx';
 import { Icon } from '../ui/Icon.tsx';
 import { buzz, Caps, Cta, Ghost, H3, T } from '../ui/kit.tsx';
 import { kitTinter, loadMatchScene, loadModel } from '../ui/Model3D.tsx';
+import { useReduceMotion } from '../ui/motion.tsx';
 import { closeSheet, openSheet, SheetText, toast, useOverlay } from '../ui/overlay.tsx';
 import { Commentary, feedLine, type FeedLine } from '../ui/live/Commentary.tsx';
 import { Decision, Halftime } from '../ui/live/Picks.tsx';
@@ -504,7 +505,8 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
   // Drawn controls, unless the buttons are needed: the assisted shot, a screen reader.
   const drawnShot = shooting && !assisted && !reader;
   const drawnSide = (playKind === 'defense' || playKind === 'pass') && !reader;
-  const hint = !live ? '' : phase === 'replay' ? t('m3.hint.replay')
+  const replaying = live && phase === 'replay';
+  const hint = !live ? '' : replaying ? t('m3.hint.replay')
     : phase === 'aim' ? (drawnShot ? t('m3.hint.swipe') : assisted ? t('m3.hint.assisted') : aimed ? t('m3.hint.charge') : t('m3.hint.aim'))
     : phase === 'pass' ? t(drawnSide ? 'm3.hint.swipePass' : 'm3.hint.pass') : phase === 'defend' ? t(drawnSide ? 'm3.hint.swipeSlide' : 'm3.hint.defend') : '';
 
@@ -555,7 +557,7 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
         </View>
 
         {m && (
-          <Animated.View pointerEvents="none" accessibilityLabel={t('match.momentA11y', { i: plays(m.plan.moments.slice(0, m.i + 1)), n: plays(m.plan.moments) })} style={{ flexDirection: 'row', justifyContent: 'center', gap: 8, marginTop: 10, opacity: bannerA.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }) }}>
+          <Animated.View pointerEvents="none" accessibilityLabel={t('match.momentA11y', { i: plays(m.plan.moments.slice(0, m.i + 1)), n: plays(m.plan.moments) })} style={{ flexDirection: 'row', justifyContent: 'center', gap: 8, marginTop: 10, opacity: replaying ? 0 : bannerA.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }) }}>
             {m.plan.moments.map((mo, i) => {
               if (mo.kind === 'halftime') return null;
               const d = dots[i];
@@ -572,11 +574,7 @@ export function Match3D({ onFail }: { onFail(e: unknown): void }) {
 
         {/* The moment's name takes the place of the dots for a breath (it used to push the coach's line down into the picture). */}
         {banner && <Banner key={banner.id} a={bannerA} text={banner.text} def={banner.def} top={insets.top + 54} />}
-        {live && phase === 'replay' && (
-          <View pointerEvents="none" style={{ alignSelf: 'center', marginTop: 12, paddingVertical: 7, paddingHorizontal: 14, borderRadius: 999, backgroundColor: 'rgba(13,13,13,.72)', borderWidth: 1, borderColor: 'rgba(255,255,255,.18)' }}>
-            <T w={600} size={14}>{t('m3.replay')}</T>
-          </View>
-        )}
+        {replaying && <ReplayMark top={insets.top + 53} />}
         {coach && live && <Coach key={coach.id} text={coach.text} />}
 
         <View pointerEvents="none" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 6 }}>
@@ -704,6 +702,32 @@ function Banner({ a, text, def, top }: { a: Animated.Value; text: string; def: b
     <Animated.View pointerEvents="none" style={{ position: 'absolute', top, left: 0, right: 0, alignItems: 'center', opacity: a, transform: [{ translateY: a.interpolate({ inputRange: [0, 1], outputRange: [-6, 0] }) }] }}>
       <View style={{ paddingVertical: 5, paddingHorizontal: 14, borderRadius: 999, backgroundColor: def ? colors.bad : colors.l600 }}>
         <T w={600} size={14} color={colors.ink}>{text}</T>
+      </View>
+    </Animated.View>
+  );
+}
+
+/**
+ * The mark of a replay, where the row of dots is, for as long as the goal runs again. (It was a
+ * small grey "Tekrar" in a dark pill that nobody saw.) The rewind sign blinks like a broadcast's.
+ */
+function ReplayMark({ top }: { top: number }) {
+  const reduce = useReduceMotion();
+  const a = useRef(new Animated.Value(0)).current, blink = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    const anims = [Animated.spring(a, { toValue: 1, friction: 7, tension: 150, useNativeDriver: false })];
+    if (!reduce) anims.push(Animated.loop(Animated.sequence([
+      Animated.timing(blink, { toValue: 0.3, duration: 450, useNativeDriver: false }),
+      Animated.timing(blink, { toValue: 1, duration: 450, useNativeDriver: false }),
+    ])));
+    anims.forEach(x => x.start());
+    return () => anims.forEach(x => x.stop());
+  }, [a, blink, reduce]);
+  return (
+    <Animated.View pointerEvents="none" accessibilityLiveRegion="polite" accessibilityLabel={t('m3.replay')} style={{ position: 'absolute', top, left: 0, right: 0, alignItems: 'center', opacity: a.interpolate({ inputRange: [0, 0.4, 1], outputRange: [0, 1, 1] }), transform: [{ scale: a.interpolate({ inputRange: [0, 1], outputRange: [0.7, 1] }) }] }}>
+      <View style={{ height: 28, flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 10, paddingRight: 13, borderRadius: 14, backgroundColor: colors.l600 }}>
+        <Animated.View style={{ opacity: blink }}><Icon name="rewind" size={16} color={colors.ink} /></Animated.View>
+        <T w={700} size={15} color={colors.ink} style={{ letterSpacing: 1 }}>{t('m3.replay')}</T>
       </View>
     </Animated.View>
   );

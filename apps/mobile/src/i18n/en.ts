@@ -264,7 +264,7 @@ export const en: Record<Key, string> = {
   'm3.hint.swipePass': 'Swipe to the free man on white',
   'm3.hint.swipeSlide': 'When his shoulder drops, swipe that way',
   'm3.hint.replay': 'Tap to skip',
-  'm3.replay': 'Replay',
+  'm3.replay': 'REPLAY',
   'm3.coach.shotLate': 'Time ran out and the shot was weak. Swipe sooner, son.',
   'm3.shoot': 'SHOOT',
   'm3.shootA11y': 'Shoot: hold, release in the white zone',

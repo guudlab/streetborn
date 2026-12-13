@@ -7,7 +7,7 @@ import { colors } from '../theme.ts';
 export type IconName =
   | 'home' | 'train' | 'bag' | 'mail' | 'bolt' | 'coin' | 'gem' | 'pause' | 'clock' | 'lock'
   | 'info' | 'check' | 'x' | 'chev' | 'back' | 'play' | 'trophy' | 'ad' | 'whistle' | 'ball' | 'star'
-  | 'sound' | 'mute' | 'music' | 'city' | 'share' | 'plus' | 'trash' | 'shield' | 'phone' | 'smile' | 'gear' | 'pin';
+  | 'sound' | 'mute' | 'music' | 'city' | 'share' | 'plus' | 'trash' | 'shield' | 'phone' | 'smile' | 'gear' | 'pin' | 'rewind';
 
 const SHADE = 'rgba(0,0,0,.45)';
 
@@ -30,6 +30,7 @@ function paths(name: IconName, c: string) {
     case 'chev': return <Path d="M9 5l7 7-7 7" />;
     case 'back': return <Path d="M15 5l-7 7 7 7" />;
     case 'play': return <Path d="M7 4.5v15l13-7.5z" fill={c} stroke="none" />;
+    case 'rewind': return <><Path d="M11.5 5.5v13L2.5 12z" fill={c} stroke="none" /><Path d="M21.5 5.5v13l-9-6.5z" fill={c} stroke="none" /></>;
     case 'trophy': return <><Path d="M7 4h10v5a5 5 0 0 1-10 0z" /><Path d="M7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3M12 14v4M8 21h8" /></>;
     case 'ad': return <><Rect x={3} y={5} width={18} height={14} rx={2} /><Path d="M10 9.5v5l4.5-2.5z" fill={c} /></>;
     case 'whistle': return <><Circle cx={9} cy={14} r={5} /><Path d="M13 10.5L21 7v4l-6 2" /></>;
